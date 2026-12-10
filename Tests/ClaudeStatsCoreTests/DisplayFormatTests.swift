@@ -131,8 +131,9 @@ final class DisplayFormatTests: XCTestCase {
 
     // MARK: - sourceTag
 
-    /// Only the backup source is named: both carry Anthropic's numbers, so
-    /// "official" said nothing, while "cached" warns the reading may be old.
+    /// Only the backup source is named: every source carries Anthropic's
+    /// numbers, so "official" said nothing, while "cached" warns the reading
+    /// may be old.
     /// No age, no "stale" suffix — freshness is not part of the tag.
     func testSourceTagNamesOnlyTheCachedSource() {
         XCTAssertNil(DisplayFormat.sourceTag(confidence: .official))
@@ -141,6 +142,7 @@ final class DisplayFormatTests: XCTestCase {
         XCTAssertEqual(QuotaConfidence.cachedOfficial.tagLabel, "cached")
         // cswap is a primary source too, so it is not named either.
         XCTAssertNil(DisplayFormat.sourceTag(confidence: .cswap))
+        XCTAssertNil(QuotaConfidence.cswap.tagLabel)
         XCTAssertEqual(QuotaConfidence.cswap.displayLabel, "official (cswap)")
     }
 

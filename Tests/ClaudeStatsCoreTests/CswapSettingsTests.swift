@@ -22,6 +22,8 @@ final class CswapSettingsTests: XCTestCase {
         XCTAssertEqual(resolve(CswapSettings(), executables: ["/usr/local/bin/cswap"]), "/usr/local/bin/cswap")
     }
 
+    // breaks-if: `resolvedBinary` returns a URL for a candidate that
+    // `isExecutable` rejected.
     func testNothingExecutableFoundIsNil() {
         XCTAssertNil(resolve(CswapSettings(), executables: []))
     }
@@ -44,6 +46,14 @@ final class CswapSettingsTests: XCTestCase {
         XCTAssertEqual(resolve(settings, executables: ["/Users/tester/bin/cswap"]), "/Users/tester/bin/cswap")
     }
 
+    // breaks-if: the absolute-path guard in `resolvedBinary` is removed, so a
+    // relative path is probed against the process working directory.
+    func testARelativeCustomPathResolvesNothing() {
+        for relative in ["cswap", "bin/cswap", "./cswap"] {
+            XCTAssertNil(resolve(CswapSettings(customPath: relative), executables: [relative]), "input: \(relative)")
+        }
+    }
+
     func testABlankCustomPathMeansAutoDetect() {
         let settings = CswapSettings(customPath: "   ")
         XCTAssertNil(settings.trimmedCustomPath)
@@ -52,11 +62,15 @@ final class CswapSettingsTests: XCTestCase {
 
     func testTildeExpansionBoundaries() {
         XCTAssertEqual(CswapSettings.expandingTilde("~", homeDirectory: home), home)
+        // Typed mid-edit; the home directory then fails the probe as a directory.
+        XCTAssertEqual(CswapSettings.expandingTilde("~/", homeDirectory: home), home)
         XCTAssertEqual(CswapSettings.expandingTilde("~/x", homeDirectory: home), "/Users/tester/x")
         XCTAssertEqual(CswapSettings.expandingTilde("~other/x", homeDirectory: home), "~other/x")
         XCTAssertEqual(CswapSettings.expandingTilde("/a/~/b", homeDirectory: home), "/a/~/b")
     }
 
+    // breaks-if: the default `isExecutable` probe stops checking the
+    // executable bit (for example, uses `fileExists` alone).
     func testTheRealProbeRejectsANonExecutableFile() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("cswap-settings-\(UUID().uuidString)", isDirectory: true)
@@ -70,6 +84,19 @@ final class CswapSettingsTests: XCTestCase {
 
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         XCTAssertEqual(settings.resolvedBinary()?.path, file.path)
+    }
+
+    // breaks-if: the default probe drops its directory check and relies on
+    // `isExecutableFile(atPath:)` alone, which a searchable directory passes.
+    func testTheRealProbeRejectsADirectory() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cswap-settings-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: directory.path),
+                      "precondition: access(X_OK) passes for a directory")
+        XCTAssertNil(CswapSettings(customPath: directory.path).resolvedBinary())
     }
 
     // MARK: - Persistence
@@ -94,6 +121,14 @@ final class CswapSettingsTests: XCTestCase {
         XCTAssertEqual(CswapSettings.load(from: defaults), CswapSettings(enabled: false, customPath: "/x/cswap "))
     }
 
+    func testSaveAndLoadRoundTripKeepsEnabledTrue() throws {
+        let defaults = try makeDefaults()
+        CswapSettings(enabled: true, customPath: "/x/cswap").save(to: defaults)
+        XCTAssertNotNil(defaults.object(forKey: CswapSettings.enabledDefaultsKey), "precondition: the key is stored")
+        XCTAssertEqual(CswapSettings.load(from: defaults), CswapSettings(enabled: true, customPath: "/x/cswap"))
+    }
+
+    // breaks-if: `save(to:)` stores a blank path instead of removing the key.
     func testSavingABlankPathRemovesIt() throws {
         let defaults = try makeDefaults()
         CswapSettings(customPath: "/x/cswap").save(to: defaults)

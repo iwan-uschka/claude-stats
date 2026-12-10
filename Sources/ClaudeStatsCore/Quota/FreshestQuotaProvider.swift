@@ -68,7 +68,7 @@ import Foundation
 /// reaches the caller when *every* source fails (`cswap` included, when one
 /// is wired up), and then the most actionable one wins:
 ///
-/// 1. A stale reading beats none, so if either source has a real-but-old
+/// 1. A stale reading beats none, so if any source has a real-but-old
 ///    capture, that surfaces as
 ///    ``ClaudeStatsError/staleQuotaSource(snapshot:age:)`` carrying the
 ///    **freshest** of the ages, along with that same source's own
@@ -80,7 +80,7 @@ import Foundation
 /// 3. Otherwise ``ClaudeStatsError/noQuotaSourceAvailable``.
 ///
 /// That ordering is untouched by the priority flip: it ranks *errors*, and only
-/// runs once neither source produced a reading to rank them against.
+/// runs once no source produced a reading to rank them against.
 ///
 /// ## Accounts
 ///
@@ -255,7 +255,8 @@ public struct FreshestQuotaProvider: QuotaProviding {
     /// ``CswapQuotaProvider`` could not match it to the state file's, the
     /// backup's rows belong to a different login, or to one nobody can name.
     private func backfillBelongs(to snapshot: QuotaSnapshot) -> Bool {
-        guard snapshot.confidence == .cswap, let account = snapshot.account else { return true }
+        guard snapshot.confidence == .cswap else { return true }
+        guard let account = snapshot.account else { return false }
         return account.uuid == activeAccount.readActiveAccount().account?.uuid
     }
 

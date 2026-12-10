@@ -30,12 +30,13 @@ public protocol QuotaProviding: Sendable {
     /// the account-wide numbers. A scoped row carries no freshness claim of its
     /// own to invalidate — see ``QuotaScopedLimit``.
     ///
-    /// Both real implementations override this, because both can now report
-    /// `weekly_scoped`: ``CachedUtilizationReader`` reads it out of
-    /// `cachedUsageUtilization`, and ``StatuslineCacheReader`` reads the copy
-    /// the helper script snapshots into its cache file. The default
-    /// implementation just reads them off ``currentSnapshot()``, which stays
-    /// correct for a source with no separate staleness gate to bypass.
+    /// ``CachedUtilizationReader`` and ``StatuslineCacheReader`` override this,
+    /// because both can report `weekly_scoped`: the first reads it out of
+    /// `cachedUsageUtilization`, the second reads the copy the helper script
+    /// snapshots into its cache file. ``CswapQuotaProvider`` uses the default
+    /// implementation, which reads the rows off ``currentSnapshot()`` and so
+    /// keeps that source's staleness gate. That is correct for a source with no
+    /// separate staleness gate to bypass.
     func currentScopedWeekly() async throws -> [QuotaScopedLimit]
 
     /// Best-effort usage credits, bypassing this source's own staleness gate —
@@ -43,11 +44,11 @@ public protocol QuotaProviding: Sendable {
     /// the same reason: a month-to-date spend total an hour behind is still the
     /// right number to show, whatever the windows captured beside it are doing.
     ///
-    /// Also overridden by both real implementations, and for the same reason —
-    /// `spend` reaches ``StatuslineCacheReader`` through the same copy that
-    /// brings it `weekly_scoped`. The default implementation reads it off
-    /// ``currentSnapshot()``, which is right for a source with no separate gate
-    /// to bypass.
+    /// Overridden by ``CachedUtilizationReader`` and ``StatuslineCacheReader``
+    /// for the same reason: `spend` reaches ``StatuslineCacheReader`` through
+    /// the same copy that brings it `weekly_scoped`. ``CswapQuotaProvider`` uses
+    /// the default implementation, which reads it off ``currentSnapshot()`` and
+    /// is right for a source with no separate gate to bypass.
     func currentUsageCredits() async throws -> UsageCreditsReading
 
     /// The account Claude Code is logged in as right now, or `nil` when this

@@ -404,7 +404,7 @@ Two independent tiers, deliberately decoupled:
        covers a machine with no hook installed, so nothing in the UI treats
        installing it as required; the Settings pane's "freshness booster"
        framing has not been revisited since the priority flip.
-   - Neither source falling back to an estimate is deliberate. A prior version
+   - No source falling back to an estimate is deliberate. A prior version
      of this app also polled the undocumented `oauth/usage` endpoint
      (`experimental` confidence) and, failing that, estimated usage from local
      token counts against the detected plan's budget (`local_estimate`
@@ -677,9 +677,9 @@ me@example.com                  cached
                                     account from the unstamped fallback.
                                     The trailing tag is `cached` while Claude
                                     Code's own cached reading serves, and
-                                    absent once the statusline hook is
-                                    installed and has fired. "official" is
-                                    never printed, since both sources are. No
+                                    absent for a statusline or `cswap`
+                                    reading. "official" is never printed,
+                                    since every source is. No
                                     age and no `· stale` suffix: freshness is
                                     not displayed; an over-threshold reading
                                     shows the terracotta warning line instead.
@@ -1279,13 +1279,13 @@ Refresh   Clear Quota Cache   Settings        Quit
 
 The source tag names the source only when it is the backup: `cached` (Claude
 Code's own cached reading, the zero-setup default) versus nothing at all (a
-statusline capture, once that hook is installed, or a `cswap` reading). Both are Anthropic's own
-numbers, so the word "official" is not printed, and neither the reading's age
-nor a "stale" marker is shown. Staleness surfaces only as the terracotta
-warning line. Settings still spells out the full `QuotaConfidence.displayLabel`. No
-estimate fallback: with no
-source reporting, the popover shows an error instead of a number; a
-real-but-old reading keeps the last numbers with a terracotta staleness warning.
+statusline capture, once that hook is installed, or a `cswap` reading). All of
+them are Anthropic's own numbers, so the word "official" is not printed, and
+neither the reading's age nor a "stale" marker is shown. Staleness surfaces
+only as the terracotta warning line. Settings still spells out the full
+`QuotaConfidence.displayLabel`. No estimate fallback: with no source
+reporting, the popover shows an error instead of a number; a real-but-old
+reading keeps the last numbers with a terracotta staleness warning.
 "Clear Quota Cache" deletes the statusline cache only: the whole per-session
 directory plus the legacy single file. `~/.claude.json` is Claude Code's, not
 ours, so the bars fall back to the cached-state numbers rather than going
@@ -1296,10 +1296,10 @@ statusline cache on its own" above).
 ### Settings
 
 Panes: General (launch at login), Display, Refresh (poll interval), Quota source
-(the optional `cswap` toggle and binary path, then the statusline hook), About. Every preference is written through the moment it
-changes (there is no Apply button) and read back on the next launch from
-`UserDefaults` under a `de.bitgrip.claude-stats.` key. `AppModel` takes the
-defaults object as an init parameter, so a test exercises persistence in its own
+(the optional `cswap` toggle and binary path, then the statusline hook), About.
+Every preference is written through the moment it changes (there is no Apply
+button) and read back on the next launch from `UserDefaults` under a
+`de.bitgrip.claude-stats.` key. `AppModel` takes the defaults object as an init parameter, so a test exercises persistence in its own
 suite rather than in whatever domain the process happens to have.
 
 - **Default range, in the Display pane** (`AppModel.defaultDisplayRange`, a

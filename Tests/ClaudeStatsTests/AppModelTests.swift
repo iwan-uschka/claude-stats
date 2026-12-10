@@ -1289,11 +1289,106 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+    // breaks-if: `setCswapPath` starts forcing a poll, so every keystroke in
+    // the Settings path field runs cswap, or a cleared field stays saved.
+    func testTypingACswapPathDoesNotPoll() async throws {
+        let provider = ScriptedQuotaProvider()
+        await provider.setResult(.success(MockQuotaProvider.sampleSnapshot()))
+        let defaults = try makeDefaults()
+        let model = AppModel(
+            quotaProvider: provider,
+            usageStore: MockUsageStore(),
+            promoNoticeProvider: MockPromoNoticeProvider(notices: []),
+            defaults: defaults
+        )
+        model.refresh(force: true)
+        await waitUntil { await provider.callCount == 1 }
+
+        model.setCswapPath("~/b")
+        model.setCswapPath("~/bin/cswap")
+        model.setCswapPath("")
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let calls = await provider.callCount
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(model.cswapSettings.customPath, "")
+        // A blank field means auto-detect on the next launch.
+        XCTAssertNil(CswapSettings.load(from: defaults).customPath)
+    }
+
+    // breaks-if: `commitCswapPath()` stops forcing a poll, so a path
+    // submitted with Return waits for the throttle before it takes effect.
+    func testSubmittingTheCswapPathPollsStraightAway() async throws {
+        let provider = ScriptedQuotaProvider()
+        await provider.setResult(.success(MockQuotaProvider.sampleSnapshot()))
+        let model = AppModel(
+            quotaProvider: provider,
+            usageStore: MockUsageStore(),
+            promoNoticeProvider: MockPromoNoticeProvider(notices: []),
+            defaults: try makeDefaults()
+        )
+        model.refresh(force: true)
+        await waitUntil { await provider.callCount == 1 }
+
+        // Return polls even when the path is unchanged.
+        model.commitCswapPath()
+        await waitUntil { await provider.callCount == 2 }
+
+        model.setCswapPath("~/bin/cswap")
+        model.commitCswapPath()
+        await waitUntil { await provider.callCount == 3 }
+        let calls = await provider.callCount
+        XCTAssertEqual(calls, 3)
+    }
+
+    // breaks-if: `onlyIfChanged` is ignored, so tabbing through the path
+    // field without editing it force-polls past the throttle, or an edited
+    // path is not polled when the field loses focus.
+    func testLeavingTheCswapPathFieldPollsOnlyAfterAnEdit() async throws {
+        let provider = ScriptedQuotaProvider()
+        await provider.setResult(.success(MockQuotaProvider.sampleSnapshot()))
+        let defaults = try makeDefaults()
+        CswapSettings(customPath: "~/bin/cswap").save(to: defaults)
+        let model = AppModel(
+            quotaProvider: provider,
+            usageStore: MockUsageStore(),
+            promoNoticeProvider: MockPromoNoticeProvider(notices: []),
+            defaults: defaults
+        )
+        model.refresh(force: true)
+        await waitUntil { await provider.callCount == 1 }
+
+        // Unchanged from the path loaded at launch, including a padded retype.
+        model.commitCswapPath(onlyIfChanged: true)
+        model.setCswapPath(" ~/bin/cswap ")
+        model.commitCswapPath(onlyIfChanged: true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        var calls = await provider.callCount
+        XCTAssertEqual(calls, 1)
+
+        model.setCswapPath("/opt/cswap")
+        model.commitCswapPath(onlyIfChanged: true)
+        await waitUntil { await provider.callCount == 2 }
+
+        // Committed now, so leaving the field again doesn't poll.
+        model.commitCswapPath(onlyIfChanged: true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        calls = await provider.callCount
+        XCTAssertEqual(calls, 2)
+    }
+
+    // breaks-if: the `enabled` guard in `cswapStatusText` moves below the
+    // `binary` check, or the custom-path and not-found branches change their
+    // wording.
     func testCswapStatusTextNamesWhatIsInUse() {
         let binary = URL(fileURLWithPath: "/Users/tester/.local/bin/cswap")
         XCTAssertEqual(AppModel.cswapStatusText(settings: CswapSettings(), binary: binary), "Using /Users/tester/.local/bin/cswap")
         XCTAssertEqual(
             AppModel.cswapStatusText(settings: CswapSettings(enabled: false), binary: nil),
+            "Off. The bars use the statusline hook and Claude Code's cache.")
+        // Turned off while installed: the off switch wins over a found binary.
+        XCTAssertEqual(
+            AppModel.cswapStatusText(settings: CswapSettings(enabled: false), binary: binary),
             "Off. The bars use the statusline hook and Claude Code's cache.")
         XCTAssertEqual(
             AppModel.cswapStatusText(settings: CswapSettings(customPath: " /x/cswap "), binary: nil),
@@ -1303,19 +1398,28 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(notFound.contains("/usr/local/bin/cswap"), notFound)
     }
 
-    /// The title tooltip says who named the account: a cswap reading's
-    /// account can come from cswap rather than the state file.
+    /// The title tooltip credits Claude Code's state file only for readings
+    /// that came from it. A cswap reading's account can come from either
+    /// cswap or the state file, so its tooltip names neither.
     // breaks-if: the `.cswap` branch is dropped and a cswap-named account is
     // credited to Claude Code's state file.
     func testAccountTooltipNamesWhoIdentifiedTheAccount() {
         var reading = QuotaSnapshot(
             fiveHour: QuotaWindow(percentUsed: 1), sevenDay: nil, confidence: .cswap, capturedAt: Date(),
             account: QuotaAccount(uuid: "cswap:a@example.com", email: "a@example.com"))
-        XCTAssertEqual(PopoverView.accountHelp(for: reading), "Anthropic account these quota numbers belong to, as cswap reports it.")
+        XCTAssertEqual(PopoverView.accountHelp(for: reading), "Anthropic account these quota numbers belong to.")
         reading.confidence = .official
         XCTAssertEqual(PopoverView.accountHelp(for: reading), "Anthropic account these quota numbers belong to, as Claude Code's own state file names it.")
         reading.account = nil
         XCTAssertEqual(PopoverView.accountHelp(for: reading), "Claude Code's cache file for this account doesn't record which account it is.")
+    }
+
+    // breaks-if: the no-account branch ignores the source, so a cswap reading
+    // without an account blames Claude Code's cache file.
+    func testAccountTooltipForACswapReadingWithoutAnAccountNamesCswap() {
+        let reading = QuotaSnapshot(
+            fiveHour: QuotaWindow(percentUsed: 1), sevenDay: nil, confidence: .cswap, capturedAt: Date(), account: nil)
+        XCTAssertEqual(PopoverView.accountHelp(for: reading), "cswap doesn't report which account this is.")
     }
 
     // MARK: - Retry ladder

@@ -708,6 +708,8 @@ final class FreshestQuotaProviderTests: XCTestCase {
     }
 
     /// A missing cswap must not change what a machine without it reports.
+    // breaks-if: a `noQuotaSourceAvailable` from cswap outranks the hook's
+    // parse error in `combined`.
     func testAnAbsentCswapLeavesTheOldErrorStanding() async {
         let provider = FreshestQuotaProvider(
             cswap: StubProvider(.failure(.noQuotaSourceAvailable)),
@@ -721,6 +723,8 @@ final class FreshestQuotaProviderTests: XCTestCase {
         }
     }
 
+    // breaks-if: a stale cswap reading is left out of the ages `combined`
+    // ranks, so the older hook reading wins.
     func testAStaleCswapReadingCanStillBeTheFreshestStaleOne() async {
         let provider = FreshestQuotaProvider(
             cswap: StubProvider(.failure(.staleQuotaSource(snapshot: cswapSnapshot(), age: 700))),
@@ -756,6 +760,8 @@ final class FreshestQuotaProviderTests: XCTestCase {
         XCTAssertEqual(result.scopedWeekly.map(\.label), ["Fable"])
     }
 
+    // breaks-if: the `snapshot.scopedWeekly.isEmpty` guard in `backfilled(_:)`
+    // is removed, so the backup's rows replace cswap's own.
     func testCswapsOwnScopedRowsAreNotOverwritten() async throws {
         var reading = cswapSnapshot(account: exampleOrg)
         reading.scopedWeekly = [QuotaScopedLimit(label: "Opus", percentUsed: 9)]
@@ -797,6 +803,8 @@ final class FreshestQuotaProviderTests: XCTestCase {
         XCTAssertEqual(result.scopedWeekly, [])
     }
 
+    // breaks-if: `backfillBelongs(to:)` is dropped from the stale-error
+    // backfill branch in `currentSnapshot()`.
     func testAStaleCswapReadingForAnotherAccountGetsNoBackfillEither() async {
         let cswapAccount = QuotaAccount(uuid: "cswap:b@example.com", email: "b@example.com")
         let provider = FreshestQuotaProvider(
@@ -804,6 +812,7 @@ final class FreshestQuotaProviderTests: XCTestCase {
             statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
             cachedState: StubProvider(
                 .failure(.noQuotaSourceAvailable),
+                scopedWeekly: .success([QuotaScopedLimit(label: "Fable", percentUsed: 4)]),
                 usageCredits: .success(UsageCreditsReading(credits: credits, disabledReason: nil))
             ),
             activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
@@ -813,6 +822,51 @@ final class FreshestQuotaProviderTests: XCTestCase {
             try await provider.currentSnapshot()
         }
         XCTAssertNil(carried?.usageCredits)
+        XCTAssertEqual(carried?.scopedWeekly, [])
+    }
+
+    // breaks-if: `backfillBelongs(to:)` treats an unreadable state file as a
+    // match for a cswap reading that names an account.
+    func testACswapReadingWithAnAccountGetsNoBackfillWhenTheStateFileNamesNobody() async throws {
+        let cswapAccount = QuotaAccount(uuid: "cswap:b@example.com", email: "b@example.com")
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(cswapSnapshot(account: cswapAccount))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(
+                .failure(.noQuotaSourceAvailable),
+                scopedWeekly: .success([QuotaScopedLimit(label: "Fable", percentUsed: 4)]),
+                usageCredits: .success(UsageCreditsReading(credits: credits, disabledReason: nil))
+            ),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertNil(result.usageCredits)
+        XCTAssertEqual(result.scopedWeekly, [])
+    }
+
+    /// A cswap reading that names no account can't be shown to be the state
+    /// file's login, so the backup's rows and credits stay off it.
+    // breaks-if: `backfillBelongs(to:)` answers true for a cswap reading
+    // whose account is nil.
+    func testACswapReadingThatNamesNoAccountGetsNoBackfill() async throws {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(cswapSnapshot(account: nil))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(
+                .failure(.noQuotaSourceAvailable),
+                scopedWeekly: .success([QuotaScopedLimit(label: "Fable", percentUsed: 4)]),
+                usageCredits: .success(UsageCreditsReading(credits: credits, disabledReason: nil))
+            ),
+            activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.confidence, .cswap)
+        XCTAssertNil(result.usageCredits)
+        XCTAssertEqual(result.scopedWeekly, [])
     }
 
     /// The switch detection in `AppModel` reads the state file, never cswap.
@@ -830,6 +884,8 @@ final class FreshestQuotaProviderTests: XCTestCase {
 
     /// End to end through the real parser: a cswap run that fails its parse
     /// leaves the passive ladder serving.
+    // breaks-if: a cswap parse failure is surfaced instead of falling through
+    // to the hook.
     func testARealCswapProviderWithGarbageOutputFallsBack() async throws {
         struct GarbageRunner: CswapProcessRunning {
             func run(executable: URL, arguments: [String], timeout: TimeInterval) async throws -> CswapProcessOutput {

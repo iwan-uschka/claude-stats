@@ -31,8 +31,10 @@ import Foundation
 /// state, and a reading whose account is only half-described is still a reading
 /// that must not be merged with a different account's.
 public struct QuotaAccount: Sendable, Hashable, Codable, Identifiable {
-    /// `oauthAccount.accountUuid` — the grouping key, and the only required
-    /// field. Two readings belong together exactly when these match.
+    /// `oauthAccount.accountUuid`, or for a ``CswapQuotaProvider`` reading that
+    /// matches no state-file account, a synthetic `cswap:`-prefixed key. The
+    /// grouping key, and the only required field. Two readings belong together
+    /// exactly when these match.
     public let uuid: String
     /// `oauthAccount.emailAddress`, when the state file carries one.
     public let email: String?

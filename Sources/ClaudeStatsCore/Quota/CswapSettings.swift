@@ -20,6 +20,7 @@ public struct CswapSettings: Sendable, Equatable {
     public var enabled: Bool
     /// A path the user typed, or `nil` to probe ``defaultCandidatePaths``.
     /// A leading `~` expands to the home directory. Blank counts as `nil`.
+    /// A path that is still relative after that expansion resolves nothing.
     public var customPath: String?
 
     public init(enabled: Bool = true, customPath: String? = nil) {
@@ -49,14 +50,25 @@ public struct CswapSettings: Sendable, Equatable {
     /// A custom path is the only one probed when it is set. Falling back to
     /// the defaults behind a path the user typed would run a binary they did
     /// not pick, and Settings would show the wrong one as in use.
+    ///
+    /// The default probe rejects directories: `isExecutableFile(atPath:)` is
+    /// an `access(X_OK)` check, which a searchable directory passes too.
     public func resolvedBinary(
         homeDirectory: String = NSHomeDirectory(),
-        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+        isExecutable: (String) -> Bool = {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
+                && FileManager.default.isExecutableFile(atPath: $0)
+        }
     ) -> URL? {
         guard enabled else { return nil }
         let candidates = trimmedCustomPath.map { [$0] } ?? Self.defaultCandidatePaths
         for candidate in candidates {
             let path = Self.expandingTilde(candidate, homeDirectory: homeDirectory)
+            // A relative path would resolve against the working directory,
+            // which is `/` for an app launched from Finder or at login.
+            guard path.hasPrefix("/") else { continue }
             if isExecutable(path) { return URL(fileURLWithPath: path) }
         }
         return nil

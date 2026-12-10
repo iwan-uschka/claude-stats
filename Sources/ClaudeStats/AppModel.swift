@@ -125,8 +125,8 @@ final class AppModel: ObservableObject {
     /// Set by ``clearQuotaCache()`` — or by the automatic clear after an account
     /// switch, in its own wording (see ``QuotaCacheClear``) — and shown in place
     /// of an error banner while the cache is deliberately empty: the next
-    /// reading has to come from Claude Code's own next statusline render, which
-    /// is expected to take a moment. Cleared as soon as any poll comes back with
+    /// reading has to come from cswap when it is in use, otherwise from Claude
+    /// Code's own next statusline render, which is expected to take a moment. Cleared as soon as any poll comes back with
     /// real data (or with a genuine failure, which is not this state).
     @Published private(set) var quotaCacheClearedNotice: String?
 
@@ -198,6 +198,10 @@ final class AppModel: ObservableObject {
     /// picked up by the next poll without rebuilding the provider.
     @Published private(set) var cswapSettings: CswapSettings
 
+    /// The trimmed path the last ``commitCswapPath(onlyIfChanged:)`` polled
+    /// with, starting at the one loaded at launch.
+    private var committedCswapPath: String?
+
     /// Where every preference is read and written. Injected so a test can
     /// exercise persistence in its own suite instead of writing into whatever
     /// domain the process happens to have.
@@ -234,7 +238,9 @@ final class AppModel: ObservableObject {
         self.defaultDisplayRange = defaults.string(forKey: Self.defaultDisplayRangeDefaultsKey)
             .flatMap(DefaultDisplayRange.init(rawValue:)) ?? .last30Days
 
-        self.cswapSettings = CswapSettings.load(from: defaults)
+        let cswapSettings = CswapSettings.load(from: defaults)
+        self.cswapSettings = cswapSettings
+        self.committedCswapPath = cswapSettings.trimmedCustomPath
     }
 
     /// Turns the `cswap` source on or off, persists it, and polls straight
@@ -247,10 +253,21 @@ final class AppModel: ObservableObject {
 
     /// Persists the typed binary path. No poll here: Settings calls this on
     /// every keystroke, and a half-typed path is not worth running. The
-    /// field's submit action polls instead.
+    /// field's submit action polls instead, through ``commitCswapPath(onlyIfChanged:)``.
     func setCswapPath(_ path: String) {
         cswapSettings.customPath = path
         cswapSettings.save(to: defaults)
+    }
+
+    /// Polls with the path typed so far. Settings calls this on Return, which
+    /// always polls, and when the field loses focus with `onlyIfChanged`,
+    /// which polls only if the trimmed path differs from the last one
+    /// committed. So tabbing through the field without editing it doesn't
+    /// bypass the throttle.
+    func commitCswapPath(onlyIfChanged: Bool = false) {
+        if onlyIfChanged, cswapSettings.trimmedCustomPath == committedCswapPath { return }
+        committedCswapPath = cswapSettings.trimmedCustomPath
+        refresh(force: true)
     }
 
     /// The status line under the `cswap` controls in Settings. `binary` is
@@ -507,7 +524,9 @@ final class AppModel: ObservableObject {
     }
 
     /// Why the statusline cache is being cleared — which decides the notice
-    /// shown while the bars wait for a fresh render, and nothing else.
+    /// shown while the bars wait for a fresh reading, and nothing else. The
+    /// notices don't name the source that reading will come from: with cswap
+    /// in use it answers first, otherwise the next statusline render does.
     enum QuotaCacheClear: Equatable {
         /// The "Clear Quota Cache" button.
         case manual
@@ -516,13 +535,13 @@ final class AppModel: ObservableObject {
         case accountSwitch(QuotaAccount)
 
         static let manualNotice =
-            "Statusline cache cleared — the bars fall back to Claude Code's own cached reading until the next statusline render."
+            "Statusline cache cleared. Waiting for a fresh quota reading."
 
         /// Names the new account rather than restating the manual text: the
         /// user didn't press anything, so "cache cleared" on its own would read
         /// as something the app did unprompted, for no stated reason.
         static func accountSwitchNotice(for account: QuotaAccount) -> String {
-            "Account switched to \(account.displayName) — statusline cache cleared, waiting for its first statusline render."
+            "Account switched to \(account.displayName). Statusline cache cleared, waiting for a fresh quota reading."
         }
 
         var notice: String {
@@ -603,9 +622,9 @@ final class AppModel: ObservableObject {
                 await self.refresh(force: true)?.value
                 // Not just "a snapshot landed": `FreshestQuotaProvider` will
                 // serve Claude Code's own cached blob on the first tick, which
-                // says nothing about whether the hook this ladder is waiting
-                // on has rendered yet. Keep retrying until the statusline
-                // source wins the freshness comparison.
+                // says nothing about whether a primary source (cswap or the
+                // hook) has answered yet. Keep retrying until one of them
+                // serves; see `retryLadderIsDone`.
                 if Self.retryLadderIsDone(quotaError: self.quotaError, snapshot: self.snapshot) { return }
             }
         }

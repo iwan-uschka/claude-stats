@@ -332,10 +332,16 @@ struct PopoverView: View {
     /// not a fault.
     static func accountHelp(for snapshot: QuotaSnapshot?) -> String {
         var text: String
+        let fromCswap = snapshot?.confidence == .cswap
         if snapshot?.account == nil {
-            text = "Claude Code's cache file for this account doesn't record which account it is."
-        } else if snapshot?.confidence == .cswap {
-            text = "Anthropic account these quota numbers belong to, as cswap reports it."
+            text = fromCswap
+                ? "cswap doesn't report which account this is."
+                : "Claude Code's cache file for this account doesn't record which account it is."
+        } else if fromCswap {
+            // Neutral on purpose: when Claude Code's state file describes the
+            // same login, the cswap reading carries that file's account, so
+            // either side may have named it.
+            text = "Anthropic account these quota numbers belong to."
         } else {
             text = "Anthropic account these quota numbers belong to, as Claude Code's own state file names it."
         }

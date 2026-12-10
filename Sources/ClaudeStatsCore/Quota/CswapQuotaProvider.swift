@@ -47,8 +47,9 @@ import Foundation
 ///   ``ClaudeStatsError/noQuotaSourceAvailable``, the lowest-ranked error, so a
 ///   machine without `cswap` reports exactly what it did before this source
 ///   existed;
-/// - a launch failure, a timeout, a non-zero exit, output that isn't a JSON
-///   object, an unsupported `schemaVersion`, or a top-level `error` object:
+/// - a launch failure, a timeout, a death by signal, a non-zero exit, output
+///   that isn't a JSON object, an unsupported `schemaVersion`, a top-level
+///   `error` object, or a missing or unparseable `usageFetchedAt`:
 ///   ``ClaudeStatsError/unexpectedQuotaResponse(_:)`` naming what happened;
 /// - no `active` account, an account `cswap` doesn't manage, or `usage: null`
 ///   (`usageStatus` is then `token_expired`, `unavailable`, and so on, and
@@ -142,6 +143,8 @@ public struct CswapQuotaProvider: QuotaProviding {
                 "cswap status --json didn't answer within \(DisplayFormat.duration(limit))")
         } catch CswapProcessError.launchFailed(let reason) {
             throw ClaudeStatsError.unexpectedQuotaResponse("couldn't launch cswap: \(reason)")
+        } catch CswapProcessError.killedBySignal(let signal) {
+            throw ClaudeStatsError.unexpectedQuotaResponse("cswap was killed by signal \(signal)")
         }
 
         let asOf = now()

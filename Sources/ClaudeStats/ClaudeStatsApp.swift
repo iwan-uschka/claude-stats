@@ -87,8 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Code's own cached `cachedUsageUtilization` blob (no setup required).
         // Still no estimate fallback: when none has a reading,
         // `AppModel.refresh()` surfaces the error rather than a guess. One
-        // `ActiveAccountReader` is shared so the state file is parsed once per
-        // change, not once per source.
+        // `ActiveAccountReader` is shared by the `cswap` and statusline
+        // sources, so they parse the state file once per change between them.
+        // Claude Code's cached-blob reader keeps its own fingerprint and parse.
         let activeAccount = ActiveAccountReader()
         self.quotaProvider = FreshestQuotaProvider(
             cswap: CswapQuotaProvider(

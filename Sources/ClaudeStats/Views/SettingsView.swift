@@ -20,6 +20,12 @@ struct SettingsView: View {
     @State private var hookActionFailed = false
     @State private var hookActionStale = false
     @State private var pendingHookAction: PendingHookAction?
+    /// The `cswap` binary the status line names. Kept here rather than
+    /// resolved in `body`, which reruns on every keystroke in the path field
+    /// and would probe the disk each time. Refreshed on appear, on
+    /// reactivation, and when the toggle or a committed path changes.
+    @State private var cswapBinary: URL?
+    @FocusState private var cswapPathFocused: Bool
 
     /// A confirmation sheet in flight, carrying what it'll show and what to run
     /// on confirm. `Identifiable` so `.sheet(item:)` can drive it. `fileprivate`
@@ -61,10 +67,12 @@ struct SettingsView: View {
         .onAppear {
             launchAtLoginEnabled = LaunchAtLogin.isEnabled
             refreshHookState()
+            refreshCswapBinary()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLoginEnabled = LaunchAtLogin.isEnabled
             refreshHookState()
+            refreshCswapBinary()
         }
         .sheet(item: $pendingHookAction) { pending in
             HookConfirmationSheet(
@@ -230,14 +238,18 @@ struct SettingsView: View {
 
     /// The optional `cswap` source: an on/off toggle, the binary path, and a
     /// line saying which binary is in use. The path field persists on every
-    /// keystroke and polls on Return; see `AppModel.setCswapPath(_:)`.
+    /// keystroke and polls on Return, or on losing focus after an edit; see
+    /// `AppModel.setCswapPath(_:)` and `AppModel.commitCswapPath(onlyIfChanged:)`.
     @ViewBuilder
     private var cswapControls: some View {
         Toggle(
             "Use cswap for per-account quota",
             isOn: Binding(
                 get: { model.cswapSettings.enabled },
-                set: { model.setCswapEnabled($0) }
+                set: {
+                    model.setCswapEnabled($0)
+                    refreshCswapBinary()
+                }
             )
         )
         // A string literal is a LocalizedStringKey, so the Markdown link renders clickable.
@@ -247,23 +259,35 @@ struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
         if model.cswapSettings.enabled {
             TextField(
-                "Auto-detect",
+                "cswap path",
                 text: Binding(
                     get: { model.cswapSettings.customPath ?? "" },
                     set: { model.setCswapPath($0) }
-                )
+                ),
+                prompt: Text("Auto-detect")
             )
+            .accessibilityLabel("cswap binary path")
             .textFieldStyle(.roundedBorder)
             .controlSize(.small)
-            .onSubmit { model.refresh(force: true) }
+            .focused($cswapPathFocused)
+            .onSubmit {
+                model.commitCswapPath()
+                refreshCswapBinary()
+            }
+            .onChange(of: cswapPathFocused) { _, focused in
+                guard !focused else { return }
+                model.commitCswapPath(onlyIfChanged: true)
+                refreshCswapBinary()
+            }
         }
-        Text(AppModel.cswapStatusText(
-            settings: model.cswapSettings,
-            binary: model.cswapSettings.resolvedBinary()
-        ))
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+        Text(AppModel.cswapStatusText(settings: model.cswapSettings, binary: cswapBinary))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func refreshCswapBinary() {
+        cswapBinary = model.cswapSettings.resolvedBinary()
     }
 
     @ViewBuilder
@@ -277,7 +301,7 @@ struct SettingsView: View {
 
         case nil, .notInstalled:
             Text(
-                "Recommended: install the statusline hook to make it the app's primary quota source — captured as Claude Code renders it instead of read back from its own cache, several minutes stale. This edits ~/.claude/settings.json — you'll see exactly what changes before anything is written."
+                "Recommended: install the statusline hook for a quota reading captured as Claude Code renders it, instead of read back from its own cache, several minutes stale. This edits ~/.claude/settings.json — you'll see exactly what changes before anything is written."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
