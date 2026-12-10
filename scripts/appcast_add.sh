@@ -7,10 +7,13 @@
 #   - the checkout is not on main,
 #   - appcast.xml or the item is not well-formed XML,
 #   - the item's version does not match the tag,
-#   - the item's build number is not numeric,
+#   - the item's build number is not numeric, or a feed item has no
+#     sparkle:version element, an empty one or a non-numeric one,
 #   - an item of the same build with other content is already in the feed,
 #   - the build number is not higher than the newest item (Sparkle never
-#     installs a downgrade).
+#     installs a downgrade),
+#   - the feed has no line where the item can go (an <item> or </channel>
+#     starting a line).
 # The same item again changes nothing and exits 0.
 #
 # It writes a temporary file next to appcast.xml, validates it, moves it over
@@ -32,12 +35,12 @@ ITEM="build/ClaudeStats-${TAG}-appcast-item.xml"
 source scripts/appcast_lib.sh
 
 # The text of a feed with no items. A test keeps it equal to the committed appcast.xml.
-EMPTY_APPCAST='<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+EMPTY_APPCAST="<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<rss version=\"2.0\" xmlns:sparkle=\"${SPARKLE_NS}\">
   <channel>
     <title>Claude Stats</title>
   </channel>
-</rss>'
+</rss>"
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 if [ "$BRANCH" != "main" ]; then
@@ -57,15 +60,7 @@ if [ -e "$APPCAST" ]; then
   fi
 fi
 
-# The item sits in a channel of its own so xmllint can check it with the sparkle prefix bound.
-check_item() {
-  {
-    printf '%s\n' '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>'
-    cat "$1"
-    printf '%s\n' '</channel></rss>'
-  } | xmllint --noout - 2>/dev/null
-}
-if ! check_item "$ITEM"; then
+if ! appcast_item_well_formed "$ITEM" 2>/dev/null; then
   echo "error: ${ITEM} is not well-formed XML" >&2
   exit 1
 fi
@@ -86,7 +81,12 @@ fi
 
 CURRENT=""
 if [ -e "$APPCAST" ]; then
-  if ! BUILDS=$(appcast_builds "$APPCAST"); then
+  BUILDS_STATUS=0
+  BUILDS=$(appcast_builds "$APPCAST") || BUILDS_STATUS=$?
+  if [ "$BUILDS_STATUS" -eq 2 ]; then
+    echo "error: ${APPCAST} holds an item without a sparkle:version build number" >&2
+    exit 1
+  elif [ "$BUILDS_STATUS" -ne 0 ]; then
     echo "error: ${APPCAST} is not well-formed XML; fix it before adding an item" >&2
     exit 1
   fi
@@ -135,6 +135,13 @@ printf '%s\n' "$CURRENT" | awk -v item_file="$ITEM" '
 
 if ! xmllint --noout "$TMP" 2>/dev/null; then
   echo "error: the new ${APPCAST} would not be well-formed XML; left ${APPCAST} unchanged" >&2
+  exit 1
+fi
+# The awk step only matches an <item> or </channel> at the start of a line; a
+# feed laid out otherwise (or a commented-out <item>) gets no item at all.
+NEW_BUILDS=$(appcast_builds "$TMP" || true)
+if ! grep -qxF "$BUILD" <<< "$NEW_BUILDS"; then
+  echo "error: could not find where to insert the item in ${APPCAST}; left it unchanged" >&2
   exit 1
 fi
 chmod 644 "$TMP"

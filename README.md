@@ -98,7 +98,7 @@ This produces `ClaudeStats.app` in the project root — a release binary assembl
 bash make_release.sh 0.1.0
 ```
 
-It checks first that it can sign (the public key in `Resources/SparklePublicKey.txt`, the `Claude Stats Signing` certificate, Sparkle's `sign_update`) and that the version is above the newest item in `appcast.xml`, and stops with an error before changing anything if not. Unlike `make_app.sh`, it never signs ad hoc. Then it stamps `CHANGELOG.md`, commits `Release X.Y.Z`, tags `vX.Y.Z`, builds the app, zips it as `ClaudeStats-vX.Y.Z.zip` with a SHA-256 checksum, signs the zip with Sparkle's EdDSA key, checks the signature against the committed public key, and writes `build/ClaudeStats-vX.Y.Z-appcast-item.xml`. A failure after the commit removes the commit and tag and restores `CHANGELOG.md`. It prints `git push`, the `gh release create` command and the appcast step.
+It checks first that it can sign (the public key in `Resources/SparklePublicKey.txt`, the `Claude Stats Signing` certificate, Sparkle's `sign_update`), that it runs on `main`, and that the version is above the newest item in `appcast.xml`, and stops with an error before changing anything if not. Unlike `make_app.sh`, it never signs ad hoc. Then it stamps `CHANGELOG.md`, commits `Release X.Y.Z`, tags `vX.Y.Z`, builds the app, zips it as `ClaudeStats-vX.Y.Z.zip` with a SHA-256 checksum, signs the zip with Sparkle's EdDSA key, checks the signature against the committed public key, and writes `build/ClaudeStats-vX.Y.Z-appcast-item.xml`. A failure after the commit removes the commit and tag and restores `CHANGELOG.md`. It prints `git push`, the `gh release create` command and the appcast step.
 
 Once the GitHub release serves the zip, add it to the feed Sparkle reads:
 

@@ -22,7 +22,6 @@ ZIPFILE="ClaudeStats-${TAG}.zip"
 ITEM_FILE="build/ClaudeStats-${TAG}-appcast-item.xml"
 TODAY=$(date +%Y-%m-%d)
 REPO_URL="https://github.com/iwan-uschka/claude-stats"
-SPARKLE_NS="http://www.andymatuschak.org/xml-namespaces/sparkle"
 PLIST_BUDDY=/usr/libexec/PlistBuddy
 
 # shellcheck source=scripts/appcast_lib.sh
@@ -39,6 +38,15 @@ fi
 # The zip must be built from exactly the tree the release commit will contain.
 if [ -n "$(git status --porcelain)" ]; then
   echo "error: working tree is not clean — commit or stash changes before releasing"
+  exit 1
+fi
+
+# The feed checks below read the local appcast.xml, and appcast_add.sh only
+# updates the feed on main, so a release from another branch checks a feed
+# the app never reads.
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+if [ "$BRANCH" != "main" ]; then
+  echo "error: a release is cut on main (this checkout is on '${BRANCH:-no branch}'); appcast_add.sh only updates the feed there"
   exit 1
 fi
 
@@ -130,7 +138,12 @@ undo_release() {
   trap - EXIT
   if [ "$status" -ne 0 ]; then
     if [ "$TAGGED" = "1" ]; then git tag -d "$TAG" >/dev/null 2>&1 || true; fi
-    if [ "$COMMITTED" = "1" ]; then git reset -q "$START_HEAD" || true; fi
+    if [ "$COMMITTED" = "1" ]; then
+      git reset -q "$START_HEAD" || true
+    else
+      # A failed commit leaves the stamp staged; drop it from the index.
+      git reset -q -- CHANGELOG.md >/dev/null 2>&1 || true
+    fi
     if [ -f CHANGELOG.md.bak ]; then
       mv CHANGELOG.md.bak CHANGELOG.md
       echo "→ CHANGELOG.md restored$([ "$COMMITTED" = "1" ] && echo ", release commit and tag removed")"
@@ -181,6 +194,7 @@ APP_PLIST="ClaudeStats.app/Contents/Info.plist"
 BUILD=$("$PLIST_BUDDY" -c "Print :CFBundleVersion" "$APP_PLIST")
 SHORT_VERSION=$("$PLIST_BUDDY" -c "Print :CFBundleShortVersionString" "$APP_PLIST")
 APP_KEY=$("$PLIST_BUDDY" -c "Print :SUPublicEDKey" "$APP_PLIST" 2>/dev/null || true)
+MIN_SYSTEM=$("$PLIST_BUDDY" -c "Print :LSMinimumSystemVersion" "$APP_PLIST" 2>/dev/null || true)
 
 if ! build_is_numeric "$BUILD"; then
   echo "error: CFBundleVersion '${BUILD}' is not numeric — Sparkle cannot order it (expected dot-separated whole numbers)"
@@ -188,6 +202,11 @@ if ! build_is_numeric "$BUILD"; then
 fi
 if [ "$SHORT_VERSION" != "$VERSION" ]; then
   echo "error: the built app says version ${SHORT_VERSION}, not ${VERSION}"
+  exit 1
+fi
+# The feed offers the update only to Macs the built binary runs on.
+if ! build_is_numeric "$MIN_SYSTEM"; then
+  echo "error: the built app's LSMinimumSystemVersion ('${MIN_SYSTEM}') is missing or not a version"
   exit 1
 fi
 if [ -e appcast.xml ]; then
@@ -241,7 +260,7 @@ cat > "${ITEM_FILE}" << XML
       <pubDate>${PUB_DATE}</pubDate>
       <sparkle:version>${BUILD}</sparkle:version>
       <sparkle:shortVersionString>${SHORT_VERSION}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>${MIN_SYSTEM}</sparkle:minimumSystemVersion>
       <description><![CDATA[
 ${DESCRIPTION}
       ]]></description>
@@ -249,8 +268,7 @@ ${DESCRIPTION}
     </item>
 XML
 
-# The item sits in a channel of its own so the sparkle prefix is bound.
-if ! { printf '%s\n' "<rss version=\"2.0\" xmlns:sparkle=\"${SPARKLE_NS}\"><channel>"; cat "${ITEM_FILE}"; printf '%s\n' "</channel></rss>"; } | xmllint --noout - ; then
+if ! appcast_item_well_formed "${ITEM_FILE}"; then
   echo "error: ${ITEM_FILE} is not well-formed XML"
   exit 1
 fi

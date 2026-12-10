@@ -133,16 +133,21 @@ final class ReleaseScriptsTests: XCTestCase {
         #!/bin/bash
         echo "make_app $* REQUIRE_IDENTITY=${CLAUDE_STATS_REQUIRE_IDENTITY:-}" >> "$FAKE_LOG"
         [ -n "${FAKE_MAKE_APP_FAIL:-}" ] && exit 1
+        [ -n "${FAKE_MAKE_APP_NO_APP:-}" ] && exit 0
         mkdir -p ClaudeStats.app/Contents
         KEY=${FAKE_APP_KEY-$(tr -d '[:space:]' < Resources/SparklePublicKey.txt)}
         KEYLINE=""
         [ -n "$KEY" ] && KEYLINE="<key>SUPublicEDKey</key><string>$KEY</string>"
+        MIN=${FAKE_MIN_SYSTEM-14.0}
+        MINLINE=""
+        [ -n "$MIN" ] && MINLINE="<key>LSMinimumSystemVersion</key><string>$MIN</string>"
         cat > ClaudeStats.app/Contents/Info.plist << EOF
         <?xml version="1.0" encoding="UTF-8"?>
         <plist version="1.0"><dict>
           <key>CFBundleShortVersionString</key><string>$1</string>
           <key>CFBundleVersion</key><string>${FAKE_BUILD-$1}</string>
           $KEYLINE
+          $MINLINE
         </dict></plist>
         EOF
         """
@@ -200,14 +205,28 @@ final class ReleaseScriptsTests: XCTestCase {
         process.arguments = arguments
         process.currentDirectoryURL = repo
         process.environment = environment(extra)
-        let out = Pipe()
-        let err = Pipe()
+        // Files, not pipes: a child that fills one pipe while the test reads
+        // the other would block forever, and a hang is worse than a failure.
+        let outFile = base.appendingPathComponent("stdout-\(UUID().uuidString)")
+        let errFile = base.appendingPathComponent("stderr-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: outFile.path, contents: nil)
+        FileManager.default.createFile(atPath: errFile.path, contents: nil)
+        defer {
+            try? FileManager.default.removeItem(at: outFile)
+            try? FileManager.default.removeItem(at: errFile)
+        }
+        let out = try FileHandle(forWritingTo: outFile)
+        let err = try FileHandle(forWritingTo: errFile)
+        defer {
+            try? out.close()
+            try? err.close()
+        }
         process.standardOutput = out
         process.standardError = err
         try process.run()
-        let stdout = out.fileHandleForReading.readDataToEndOfFile()
-        let stderr = err.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        let stdout = try Data(contentsOf: outFile)
+        let stderr = try Data(contentsOf: errFile)
         return Result(
             status: process.terminationStatus,
             stdout: String(decoding: stdout, as: UTF8.self),
@@ -360,6 +379,64 @@ final class ReleaseScriptsTests: XCTestCase {
 
     // MARK: - make_release.sh: checks before the first change
 
+    // breaks-if: make_release.sh stops requiring a strict x.y.z version, so
+    // "0.1" stamps the changelog but make_app.sh ships the previous version.
+    func testAMissingOrMalformedVersionStopsTheReleaseBeforeAnyChange() throws {
+        for version in ["", "0.1", "1.2.3.4", "v1.2.3", "1.2.x"] {
+            let result = try makeRelease(version)
+
+            try assertNothingChanged(result)
+            XCTAssertTrue(
+                result.stdout.contains(version.isEmpty ? "version required" : "version must be x.y.z"),
+                "\(version): \(result.stdout)")
+        }
+    }
+
+    // breaks-if: make_release.sh drops its clean-tree check, so a stray file
+    // ends up in the zip of a release whose commit does not hold it.
+    func testADirtyTreeStopsTheReleaseBeforeAnyChange() throws {
+        try Data("stray\n".utf8).write(to: repo.appendingPathComponent("stray.txt"))
+
+        let result = try makeRelease()
+
+        try assertNothingChanged(result)
+        XCTAssertTrue(result.stdout.contains("working tree is not clean"), result.stdout)
+    }
+
+    // breaks-if: make_release.sh drops its existing-tag check, so a second
+    // run stamps and commits before `git tag` fails.
+    func testAnExistingTagStopsTheReleaseBeforeAnyChange() throws {
+        try git("tag", "v1.2.3")
+        let head = try git("rev-parse", "HEAD")
+
+        let result = try makeRelease()
+
+        XCTAssertEqual(result.status, 1, result.output)
+        XCTAssertTrue(result.stdout.contains("tag v1.2.3 already exists"), result.stdout)
+        XCTAssertEqual(try git("rev-parse", "HEAD"), head)
+        XCTAssertEqual(try git("rev-parse", "v1.2.3^{commit}"), head)
+        XCTAssertEqual(try read("CHANGELOG.md"), Self.changelog)
+        XCTAssertEqual(try calls("make_app"), [])
+    }
+
+    // breaks-if: make_release.sh drops its empty-[Unreleased] check, so a
+    // release ships with no notes.
+    func testAnEmptyUnreleasedSectionStopsTheReleaseBeforeAnyChange() throws {
+        let changelog = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2020-01-01\n\n- First release.\n"
+        try Data(changelog.utf8).write(to: repo.appendingPathComponent("CHANGELOG.md"))
+        try git("commit", "-q", "-am", "Empty Unreleased")
+        let head = try git("rev-parse", "HEAD")
+
+        let result = try makeRelease()
+
+        XCTAssertEqual(result.status, 1, result.output)
+        XCTAssertTrue(result.stdout.contains("[Unreleased] section in CHANGELOG.md is empty"), result.stdout)
+        XCTAssertEqual(try git("rev-parse", "HEAD"), head)
+        XCTAssertEqual(try git("tag"), "")
+        XCTAssertEqual(try read("CHANGELOG.md"), changelog)
+        XCTAssertEqual(try calls("make_app"), [])
+    }
+
     // breaks-if: the key check in make_release.sh moves below the changelog
     // stamp, or a missing key file (exit 2) stops being an error there.
     func testAMissingPublicKeyFileStopsTheReleaseBeforeAnyChange() throws {
@@ -375,6 +452,20 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertEqual(try read("CHANGELOG.md"), Self.changelog)
     }
 
+    // breaks-if: make_release.sh drops its branch check, so a release from a
+    // branch (or a detached HEAD) checks a feed the app never reads.
+    func testAReleaseOffMainIsRefusedBeforeAnyChange() throws {
+        try git("checkout", "-q", "-b", "feature")
+        let onBranch = try makeRelease()
+        try assertNothingChanged(onBranch)
+        XCTAssertTrue(onBranch.stdout.contains("on 'feature'"), onBranch.stdout)
+
+        try git("checkout", "-q", "--detach")
+        let detached = try makeRelease()
+        try assertNothingChanged(detached)
+        XCTAssertTrue(detached.stdout.contains("a release is cut on main"), detached.stdout)
+    }
+
     // breaks-if: make_release.sh stops running `sparkle_public_key.sh`, or
     // lets exit 1 (a malformed key) through.
     func testAMalformedPublicKeyFileStopsTheReleaseBeforeAnyChange() throws {
@@ -382,6 +473,18 @@ final class ReleaseScriptsTests: XCTestCase {
         try git("commit", "-q", "-am", "Bad key")
 
         let result = try makeRelease()
+
+        try assertNothingChanged(result)
+        XCTAssertTrue(result.stderr.contains("not a Sparkle public key"), result.stderr)
+    }
+
+    // breaks-if: make_release.sh ignores CLAUDE_STATS_SPARKLE_KEY_FILE and
+    // reads Resources/SparklePublicKey.txt regardless.
+    func testThePublicKeyFileCanBeChosenByEnvironment() throws {
+        let other = base.appendingPathComponent("other-key.txt")
+        try Data("not a key\n".utf8).write(to: other)
+
+        let result = try makeRelease(environment: ["CLAUDE_STATS_SPARKLE_KEY_FILE": other.path])
 
         try assertNothingChanged(result)
         XCTAssertTrue(result.stderr.contains("not a Sparkle public key"), result.stderr)
@@ -470,6 +573,31 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertTrue(result.stdout.contains("not well-formed"), result.stdout)
     }
 
+    // breaks-if: appcast_newest_build in appcast_lib.sh skips an item with an
+    // empty sparkle:version, so the feed looks empty and a downgrade passes.
+    func testAFeedItemWithAnEmptyBuildNumberStopsTheReleaseBeforeAnyChange() throws {
+        try writeAppcast(feed([item(version: "9.0.0", build: "")]))
+
+        let result = try makeRelease()
+
+        try assertNothingChanged(result)
+        XCTAssertTrue(result.stdout.contains("non-numeric build number"), result.stdout)
+    }
+
+    // breaks-if: appcast_newest_build in appcast_lib.sh stops refusing a
+    // non-numeric build already in the feed, so the release compares against
+    // an arbitrary item or skips the bad one.
+    func testANonNumericBuildInTheFeedStopsTheReleaseBeforeAnyChange() throws {
+        for build in ["abc", "1.2.3-beta"] {
+            try writeAppcast(feed([item(version: "1.0.0", build: build)]))
+
+            let result = try makeRelease()
+
+            try assertNothingChanged(result)
+            XCTAssertTrue(result.stdout.contains("non-numeric build number"), "\(build): \(result.stdout)")
+        }
+    }
+
     // MARK: - make_release.sh: a full run
 
     func testAReleaseCommitsTagsBuildsSignsAndWritesTheItem() throws {
@@ -515,8 +643,9 @@ final class ReleaseScriptsTests: XCTestCase {
     // breaks-if: make_release.sh takes pubDate from `date` instead of the
     // release commit's committer date.
     func testThePublicationDateIsTheReleaseCommitsCommitterDateNotTheClock() throws {
-        _ = try makeRelease(environment: ["GIT_COMMITTER_DATE": "2001-02-03T04:05:06-0700"])
+        let result = try makeRelease(environment: ["GIT_COMMITTER_DATE": "2001-02-03T04:05:06-0700"])
 
+        XCTAssertEqual(result.status, 0, result.output)
         let text = try read("build/ClaudeStats-v1.2.3-appcast-item.xml")
         XCTAssertTrue(text.contains("<pubDate>Sat, 3 Feb 2001 04:05:06 -0700</pubDate>"), text)
     }
@@ -532,8 +661,9 @@ final class ReleaseScriptsTests: XCTestCase {
     }
 
     // breaks-if: the call to `sign_update` gains an argument, such as
-    // `-s <key>` or `--ed-key-file`, or any tool is handed the private key
-    // another way.
+    // `-s <key>` or `--ed-key-file`, or the key reaches the output or a file
+    // in the repo. The fakes log arguments only, so a key handed over through
+    // the environment or stdin is outside what this test sees.
     func testThePrivateKeyAppearsInNoToolsArgumentsAndNoOutput() throws {
         let result = try makeRelease()
 
@@ -545,6 +675,13 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertFalse(result.output.contains(secret), result.output)
         XCTAssertFalse(try read("build/ClaudeStats-v1.2.3-appcast-item.xml").contains(secret))
         XCTAssertFalse(try read("CHANGELOG.md").contains(secret))
+        // No file in the repo holds the key as plain bytes (git compresses
+        // its objects, so inside .git this sees the index, refs and logs).
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: repo, includingPropertiesForKeys: nil))
+        for case let url as URL in enumerator {
+            guard let data = try? Data(contentsOf: url) else { continue }  // directories
+            XCTAssertNil(data.range(of: Data(secret.utf8)), url.path)
+        }
         // The signature is checked with the public key, by the real verifier.
         let verifier = try calls("swift")
         XCTAssertEqual(verifier.count, 1, "\(verifier)")
@@ -560,6 +697,32 @@ final class ReleaseScriptsTests: XCTestCase {
 
         try assertUndone(result)
         XCTAssertEqual(try calls("sign_update"), [])
+    }
+
+    // breaks-if: make_release.sh stops checking that ClaudeStats.app exists
+    // after make_app.sh, so a build that exited 0 without an app goes on to
+    // PlistBuddy and zip.
+    func testABuildThatLeavesNoAppIsRefusedAndUndone() throws {
+        let result = try makeRelease(environment: ["FAKE_MAKE_APP_NO_APP": "1"])
+
+        try assertUndone(result)
+        XCTAssertTrue(result.stdout.contains("ClaudeStats.app not found"), result.stdout)
+        XCTAssertEqual(try calls("zip"), [])
+        XCTAssertEqual(try calls("sign_update"), [])
+    }
+
+    // breaks-if: the trap in make_release.sh only resets the index after a
+    // commit that succeeded, so a refused commit leaves the stamp staged.
+    func testARefusedCommitLeavesNothingStaged() throws {
+        let hooks = repo.appendingPathComponent(".git/hooks", isDirectory: true)
+        try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+        try writeFake("pre-commit", body: "exit 1", in: hooks)
+
+        let result = try makeRelease()
+
+        try assertUndone(result)
+        XCTAssertEqual(try git("diff", "--cached", "--name-only"), "")
+        XCTAssertEqual(try calls("make_app"), [])
     }
 
     // breaks-if: the 88-character check on the signature in make_release.sh
@@ -665,10 +828,32 @@ final class ReleaseScriptsTests: XCTestCase {
 
         let result = try makeRelease()
 
-        XCTAssertEqual(result.status, 1, result.output)
+        try assertUndone(result)
         XCTAssertTrue(result.stdout.contains("says version 9.9.9"), result.stdout)
         XCTAssertEqual(try git("log", "--format=%s"), start)
-        XCTAssertEqual(try git("tag"), "")
+    }
+
+    // breaks-if: make_release.sh writes a fixed minimumSystemVersion into the
+    // item instead of the built app's LSMinimumSystemVersion.
+    func testTheMinimumSystemVersionComesFromTheBuiltApp() throws {
+        let result = try makeRelease(environment: ["FAKE_MIN_SYSTEM": "15.1"])
+
+        XCTAssertEqual(result.status, 0, result.output)
+        let text = try read("build/ClaudeStats-v1.2.3-appcast-item.xml")
+        XCTAssertTrue(text.contains("<sparkle:minimumSystemVersion>15.1</sparkle:minimumSystemVersion>"), text)
+    }
+
+    // breaks-if: make_release.sh stops checking LSMinimumSystemVersion, so an
+    // item with an empty or bogus minimumSystemVersion reaches the feed.
+    func testAMissingOrMalformedMinimumSystemVersionIsRefusedAndUndone() throws {
+        for minimum in ["", "fourteen"] {
+            let result = try makeRelease(environment: ["FAKE_MIN_SYSTEM": minimum])
+
+            try assertUndone(result)
+            XCTAssertTrue(result.stdout.contains("LSMinimumSystemVersion"), "'\(minimum)': \(result.stdout)")
+            XCTAssertEqual(try calls("sign_update"), [], minimum)
+            try Data().write(to: log)
+        }
     }
 
     // breaks-if: make_release.sh stops running xmllint on the item, so an
@@ -751,6 +936,33 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertTrue(result.stdout.contains("<li>a ` b</li>"), result.stdout)
     }
 
+    // breaks-if: changelog_html.sh keeps only the first backtick of an empty
+    // pair literal, so the second one opens a span with the next backtick.
+    func testAnEmptyBacktickPairLeavesTheNextSpanIntact() throws {
+        let result = try changelogHTML("## [2.0.0] - x\n- a `` b `c`\n", version: "2.0.0")
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.stdout, "<ul>\n<li>a `` b <code>c</code></li>\n</ul>\n")
+    }
+
+    // breaks-if: the continuation rule in changelog_html.sh is removed or no
+    // longer joins with a single space.
+    func testAWrappedEntryJoinsIntoOneListItem() throws {
+        let result = try changelogHTML("## [2.0.0] - x\n### Fixed\n- first\n    second `c`\n", version: "2.0.0")
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.stdout, "<h3>Fixed</h3>\n<ul>\n<li>first second <code>c</code></li>\n</ul>\n")
+    }
+
+    // breaks-if: changelog_html.sh drops a line that is neither a heading nor
+    // an entry, or stops escaping it, instead of printing it as a <p>.
+    func testAPlainLineBecomesAnEscapedParagraph() throws {
+        let result = try changelogHTML("## [2.0.0] - x\nPlain & `text`.\n- one\n", version: "2.0.0")
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.stdout, "<p>Plain &amp; <code>text</code>.</p>\n<ul>\n<li>one</li>\n</ul>\n")
+    }
+
     // breaks-if: changelog_html.sh reads past the next `## [` heading or
     // matches a version that merely starts the same (1.0.1 for 1.0.10).
     func testOnlyTheRequestedVersionsSectionIsUsed() throws {
@@ -764,13 +976,42 @@ final class ReleaseScriptsTests: XCTestCase {
     // breaks-if: changelog_html.sh prints nothing and exits 0 for a version
     // with no section or no entries, so the item ships with an empty description.
     func testAMissingOrEmptySectionIsAnError() throws {
-        for changelog in ["## [1.0.0] - x\n- a\n", "## [2.0.0] - x\n\n## [1.0.0] - x\n- a\n", ""] {
+        for changelog in [
+            "## [1.0.0] - x\n- a\n", "## [2.0.0] - x\n\n## [1.0.0] - x\n- a\n", "",
+            // breaks-if: changelog_html.sh counts a `###` heading as an entry,
+            // so a section with headings only ships an item without notes.
+            "## [2.0.0] - x\n### Added\n\n### Fixed\n## [1.0.0] - x\n- a\n",
+        ] {
             let result = try changelogHTML(changelog, version: "2.0.0")
 
             XCTAssertEqual(result.status, 1, changelog)
             XCTAssertEqual(result.stdout, "", changelog)
             XCTAssertTrue(result.stderr.contains("no entries under '## [2.0.0]'"), result.stderr)
         }
+    }
+
+    // breaks-if: changelog_html.sh drops its `${1:?}`/`${2:?}` guards, so a
+    // missing argument reads stdin or prints an empty description.
+    func testAMissingArgumentIsAUsageError() throws {
+        let script = repo.appendingPathComponent("scripts/changelog_html.sh").path
+        let file = base.appendingPathComponent("changelog.md")
+        try Data("## [2.0.0] - x\n- a\n".utf8).write(to: file)
+        for arguments in [[script], [script, file.path], [script, "", "2.0.0"]] {
+            let result = try run("/bin/bash", arguments)
+
+            XCTAssertNotEqual(result.status, 0, "\(arguments): \(result.output)")
+            XCTAssertEqual(result.stdout, "", "\(arguments)")
+            XCTAssertTrue(result.stderr.contains("usage: changelog_html.sh"), result.stderr)
+        }
+    }
+
+    // breaks-if: the bullet rule in changelog_html.sh stops matching an
+    // indented `- `, so a nested entry joins its parent's text instead.
+    func testANestedBulletBecomesASiblingListItem() throws {
+        let result = try changelogHTML("## [2.0.0] - x\n- parent\n  - child\n- next\n", version: "2.0.0")
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.stdout, "<ul>\n<li>parent</li>\n<li>child</li>\n<li>next</li>\n</ul>\n")
     }
 
     // MARK: - appcast_add.sh
@@ -884,21 +1125,98 @@ final class ReleaseScriptsTests: XCTestCase {
         }
     }
 
-    // breaks-if: appcast_add.sh stops refusing a build number that is not
-    // higher than the newest item (equal and lower both fail), or compares
-    // the first item rather than the highest one.
+    // breaks-if: the non-numeric guard in the existing-items loop of appcast_add.sh is removed
+    func testANonNumericBuildAlreadyInTheFeedIsRefused() throws {
+        try writeAppcast(feed([item(version: "1.0.0", build: "1.2.x")]))
+        try writeItem(item(version: "1.2.3"))
+        let before = try read("appcast.xml")
+
+        let result = try appcastAdd()
+
+        XCTAssertEqual(result.status, 1, result.output)
+        XCTAssertTrue(result.stderr.contains("non-numeric build number '1.2.x'"), result.stderr)
+        XCTAssertEqual(try read("appcast.xml"), before)
+    }
+
+    // breaks-if: appcast_builds in appcast_lib.sh drops an item whose
+    // sparkle:version element is missing or empty, so a feed of such items
+    // looks empty and any build, a downgrade included, passes.
+    func testAFeedItemWithoutABuildNumberIsRefused() throws {
+        let missing = item(version: "3.0.0").replacingOccurrences(
+            of: "<sparkle:version>3.0.0</sparkle:version>", with: "")
+        for existing in [item(version: "3.0.0", build: ""), item(version: "3.0.0", build: "  "), missing] {
+            try writeAppcast(feed([existing]))
+            try writeItem(item(version: "1.2.3"))
+            let before = try read("appcast.xml")
+
+            let result = try appcastAdd()
+
+            XCTAssertEqual(result.status, 1, result.output)
+            XCTAssertTrue(result.stderr.contains("without a sparkle:version build number"), result.stderr)
+            XCTAssertEqual(try read("appcast.xml"), before)
+        }
+    }
+
+    // breaks-if: appcast_builds in appcast_lib.sh splits a value on
+    // whitespace, so "1 2" reads as the two numeric builds 1 and 2.
+    func testAFeedBuildNumberWithASpaceIsRefusedAsNonNumeric() throws {
+        try writeAppcast(feed([item(version: "1.0.0", build: "1 2")]))
+        try writeItem(item(version: "1.2.3"))
+
+        let result = try appcastAdd()
+
+        XCTAssertEqual(result.status, 1, result.output)
+        XCTAssertTrue(result.stderr.contains("non-numeric build number '1 2'"), result.stderr)
+    }
+
+    // breaks-if: appcast_add.sh stops refusing a build number lower than the
+    // newest item, compares the first item rather than the highest one, or
+    // stops treating an equal build (2.0 is 2.0.0) as the same build.
     func testABuildNumberNotAboveTheNewestItemIsRefused() throws {
         // Out of order on purpose: the highest item is not the first one.
         try writeAppcast(feed([item(version: "1.0.0"), item(version: "2.0.0")]))
         let before = try read("appcast.xml")
+        // A lower build reaches the downgrade check; an equal one is the same
+        // build as the 2.0.0 item and is refused as a differing item first.
+        let expected = [
+            "1.9.9": "never installs a downgrade", "0.0.1": "never installs a downgrade",
+            "2.0": "differs", "2.0.0": "differs",
+        ]
         for build in ["1.9.9", "2.0", "2.0.0", "0.0.1"] {
             try writeItem(item(build: build))
 
             let result = try appcastAdd()
 
             XCTAssertEqual(result.status, 1, "\(build): \(result.output)")
-            XCTAssertTrue(result.stderr.contains("Sparkle never installs a downgrade") || result.stderr.contains("differs"), "\(build): \(result.stderr)")
+            XCTAssertTrue(result.stderr.contains(expected[build]!), "\(build): \(result.stderr)")
             XCTAssertEqual(try read("appcast.xml"), before, build)
+        }
+    }
+
+    // breaks-if: appcast_add.sh stops checking that the new feed lists the
+    // item, so a feed with no line to insert at is rewritten unchanged and
+    // the run still reports success.
+    func testAFeedWithNoPlaceForTheItemIsRefusedAndLeftAlone() throws {
+        let oneLine = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+              <channel><title>Claude Stats</title></channel>
+            </rss>
+            """
+        // An <item> line inside a multi-line comment takes the item into the comment.
+        let commented = feed([]).replacingOccurrences(
+            of: "  </channel>", with: "    <!--\n    <item>old</item>\n    -->\n  </channel>")
+        for text in [oneLine, commented] {
+            try writeAppcast(text)
+            try writeItem(item())
+            let before = try read("appcast.xml")
+
+            let result = try appcastAdd()
+
+            XCTAssertEqual(result.status, 1, result.output)
+            XCTAssertTrue(result.stderr.contains("could not find where to insert"), result.stderr)
+            XCTAssertEqual(try read("appcast.xml"), before)
+            XCTAssertEqual(try git("status", "--porcelain", "--untracked-files=all", "--", "appcast.xml*"), "")
         }
     }
 
@@ -914,6 +1232,34 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertEqual(
             addedItems(in: try read("appcast.xml")),
             ["<sparkle:version>0.9.10</sparkle:version>", "<sparkle:version>0.9.9</sparkle:version>"])
+    }
+
+    // breaks-if: build_compare in appcast_lib.sh uses bash's 64-bit
+    // arithmetic, so 2^64 wraps to 0 and 1.5 looks newer than it.
+    func testBuildNumberComponentsBeyond64BitsCompareCorrectly() throws {
+        try writeAppcast(feed([item(version: "1.0.0", build: "1.18446744073709551616")]))
+        try writeItem(item(version: "1.2.3", build: "1.5"))
+        let before = try read("appcast.xml")
+
+        let result = try appcastAdd()
+
+        XCTAssertEqual(result.status, 1, result.output)
+        XCTAssertTrue(result.stderr.contains("never installs a downgrade"), result.stderr)
+        XCTAssertEqual(try read("appcast.xml"), before)
+    }
+
+    // breaks-if: build_compare in appcast_lib.sh stops stripping leading
+    // zeros, so the longer "009" looks higher than "10".
+    func testLeadingZerosInABuildNumberComponentAreIgnored() throws {
+        try writeAppcast(feed([item(version: "1.0.0", build: "1.009")]))
+        try writeItem(item(version: "1.2.3", build: "1.10"))
+
+        let result = try appcastAdd()
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(
+            addedItems(in: try read("appcast.xml")),
+            ["<sparkle:version>1.10</sparkle:version>", "<sparkle:version>1.009</sparkle:version>"])
     }
 
     // breaks-if: appcast_add.sh no longer refuses an item of the same build
@@ -1018,5 +1364,24 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertEqual(badKey.status, 2, badKey.output)
         XCTAssertEqual(shortSignature.status, 2, shortSignature.output)
         XCTAssertEqual(missingFile.status, 2, missingFile.output)
+    }
+
+    // breaks-if: the arguments.count guard in verify_sparkle_signature.swift
+    // is removed, so a missing argument traps instead of exiting 2, or the
+    // PublicKey(rawRepresentation:) check is removed, so a key of the wrong
+    // length passes the base64 check alone.
+    func testTheVerifierRejectsBadUsageAndAKeyOfTheWrongLength() throws {
+        let file = base.appendingPathComponent("payload")
+        try zipBytes.write(to: file)
+        let valid = try privateKey.signature(for: zipBytes).base64EncodedString()
+
+        let noArgs = try run(
+            "/usr/bin/swift", [repo.appendingPathComponent("scripts/verify_sparkle_signature.swift").path])
+        let shortKey = try verify(key: "AAAA", signature: valid, file: file)
+
+        XCTAssertEqual(noArgs.status, 2, noArgs.output)
+        XCTAssertTrue(noArgs.stderr.contains("usage"), noArgs.stderr)
+        XCTAssertEqual(shortKey.status, 2, shortKey.output)
+        XCTAssertTrue(shortKey.stderr.contains("not a base64 Ed25519 key"), shortKey.stderr)
     }
 }

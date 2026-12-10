@@ -2,9 +2,11 @@
 # Prints the CHANGELOG.md ($1) section of version $2 as HTML for an appcast
 # item: "### X" becomes <h3>, entries become <ul><li>, "&", "<" and ">" are
 # escaped, and a pair of backticks becomes <code>. A wrapped entry (indented
-# continuation line) joins the entry above it.
+# continuation line) joins the entry above it. A nested bullet ("  - x")
+# becomes a sibling <li>; the list stays flat.
 #
-# Exit 1 with an error on stderr when the section is missing or empty.
+# Exit 1 with an error on stderr when the section is missing or has no
+# entries (headings alone do not count).
 set -euo pipefail
 
 FILE="${1:?usage: changelog_html.sh <CHANGELOG.md> <x.y.z>}"
@@ -25,8 +27,8 @@ HTML=$(awk -v heading="## [${VERSION}]" '
       b = index(rest, "`")
       if (b == 0) break
       if (b == 1) {            # an empty pair stays literal
-        out = out substr(s, 1, a)
-        s = rest
+        out = out substr(s, 1, a + 1)
+        s = substr(rest, 2)
         continue
       }
       out = out substr(s, 1, a - 1) "<code>" substr(rest, 1, b - 1) "</code>"
@@ -71,7 +73,9 @@ HTML=$(awk -v heading="## [${VERSION}]" '
   END { closeList() }
 ' "$FILE")
 
-if [ -z "$HTML" ]; then
+# Headings alone are no entries. Text is escaped, so "<li>" and "<p>" can only
+# be tags the awk program printed.
+if [[ "$HTML" != *"<li>"* && "$HTML" != *"<p>"* ]]; then
   echo "error: ${FILE} has no entries under '## [${VERSION}]'" >&2
   exit 1
 fi
