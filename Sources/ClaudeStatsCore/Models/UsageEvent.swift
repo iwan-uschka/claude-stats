@@ -64,6 +64,49 @@ public struct TokenUsage: Sendable, Hashable, Codable {
     public static let zero = TokenUsage()
 }
 
+/// Identity of one assistant reply: a 64-bit hash of `message.id` together with
+/// `requestId`.
+///
+/// Claude Code can write one reply as several JSONL lines, one per content
+/// block, each repeating the same `message.usage`. A resumed or forked session
+/// also copies earlier lines into a new file. Lines with equal keys are copies
+/// of one reply and count once. A hash keeps the key to 8 bytes, which matters
+/// because ``SessionCorpusIndex`` holds one per reply of the whole corpus. At
+/// 64 bits, the chance that any two of three million distinct replies collide
+/// is about 2e-7.
+public struct ReplyKey: Sendable, Hashable, Comparable {
+    public let hash: UInt64
+
+    public init(hash: UInt64) { self.hash = hash }
+
+    /// Key for a reply. A missing `requestId` is part of the key: a line with
+    /// an id and no request id is a copy only of another such line.
+    public init(messageID: String, requestID: String?) {
+        // FNV-1a over `message.id`, a separator, a has-request flag and
+        // `requestId`, then a finaliser so near-equal ids spread across the
+        // table. Fixed constants: the value is stable between runs.
+        var state: UInt64 = 0xcbf2_9ce4_8422_2325
+        func mix(_ byte: UInt8) {
+            state ^= UInt64(byte)
+            state = state &* 0x0000_0100_0000_01b3
+        }
+        for byte in messageID.utf8 { mix(byte) }
+        mix(0)
+        if let requestID {
+            mix(1)
+            for byte in requestID.utf8 { mix(byte) }
+        } else {
+            mix(0)
+        }
+        state ^= state >> 33
+        state = state &* 0xff51_afd7_ed55_8ccd
+        state ^= state >> 33
+        self.hash = state
+    }
+
+    public static func < (lhs: ReplyKey, rhs: ReplyKey) -> Bool { lhs.hash < rhs.hash }
+}
+
 /// One token-bearing line from a session JSONL, reduced to just what the stats
 /// layer needs: when it happened, where it came from, which model answered, and
 /// how many tokens it burned.
@@ -96,13 +139,18 @@ public struct UsageEvent: Sendable, Hashable {
     /// `sessionId`, for grouping or debugging.
     public let sessionID: String?
 
+    /// Identity of the reply this line belongs to, or `nil` when the line has
+    /// no `message.id`. Lines without a key are never treated as copies.
+    public let replyKey: ReplyKey?
+
     public init(
         timestamp: Date,
         entrypoint: Entrypoint? = nil,
         modelID: String? = nil,
         usage: TokenUsage,
         isSidechain: Bool = false,
-        sessionID: String? = nil
+        sessionID: String? = nil,
+        replyKey: ReplyKey? = nil
     ) {
         self.timestamp = timestamp
         self.entrypoint = entrypoint
@@ -110,6 +158,7 @@ public struct UsageEvent: Sendable, Hashable {
         self.usage = usage
         self.isSidechain = isSidechain
         self.sessionID = sessionID
+        self.replyKey = replyKey
     }
 
     /// Family the ``modelID`` maps to, or `nil` for IDs this version doesn't

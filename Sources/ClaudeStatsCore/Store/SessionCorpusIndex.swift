@@ -29,6 +29,21 @@ import os
 ///   the in-memory event array proportional to recent activity instead of
 ///   lifetime usage.
 ///
+/// - **Count each reply once, across files.** Claude Code can write one reply
+///   as several lines and a resumed session copies lines into a new file, so
+///   the same ``ReplyKey`` can occur many times. The parser collapses repeats
+///   inside a file. This index collapses them across files, before anything is
+///   folded, with three structures: `best` holds the earliest copy of every
+///   reply (ties go to the path that sorts first), `others` holds the remaining
+///   copies of replies that more than one file carries, and each file keeps the
+///   copies it lost in `shadowed`, unfolded and complete. Only the file that
+///   holds the best copy counts it. When that copy is removed or displaced, the
+///   next one is moved from its file's `shadowed` into its totals, or the
+///   displaced file counts it no more. A displaced copy that is already folded
+///   cannot be subtracted, so its file is parsed again and rebuilt around the
+///   new owner. After any sequence of rebuilds the totals are those of one
+///   fresh parse.
+///
 /// Not thread-safe: confine each instance to one serial queue (the app uses
 /// its rebuild queue). The initialiser only resolves the config directory —
 /// the first ``rebuild(changed:)`` does the initial full parse.
@@ -50,6 +65,30 @@ public final class SessionCorpusIndex {
         var skippedCount: Int
         /// First few skipped-line errors, capped at `skippedSampleLimit`.
         var skippedSamples: [ClaudeStatsError]
+        /// Every keyed reply this file carries, counted here or not, ascending
+        /// by key. What `best` and `others` hold for this file.
+        var copies: [KeyedCopy]
+        /// Copies another file counts. Kept whole and never folded, so one can
+        /// be counted here if the other file changes or disappears.
+        var shadowed: [UsageEvent]
+    }
+
+    /// One file's copy of one reply, as registered in `best` / `others`.
+    private struct KeyedCopy {
+        var key: ReplyKey
+        var timestamp: Date
+    }
+
+    /// A registered copy of a reply, by file ID.
+    private struct Slot {
+        var timestamp: Date
+        var file: UInt32
+    }
+
+    /// Files whose copy of a reply changed hands during one registry update.
+    private struct OwnershipChanges {
+        var affected: [UInt32: Set<ReplyKey>] = [:]
+        mutating func note(_ key: ReplyKey, file: UInt32) { affected[file, default: []].insert(key) }
     }
 
     /// How long individual events are kept before being folded into
@@ -123,6 +162,17 @@ public final class SessionCorpusIndex {
     private let parseFile: (URL) -> SessionLogParser.ParseResult
 
     private var files: [String: CachedFile] = [:]
+
+    /// Small stable numbers for paths, so a registry slot is 16 bytes instead of
+    /// carrying a path string. Never reused.
+    private var fileIDs: [String: UInt32] = [:]
+    private var filePaths: [String] = []
+
+    /// The earliest copy of every keyed reply in the corpus. The file in it is
+    /// the only one that counts the reply.
+    private var best: [ReplyKey: Slot] = [:]
+    /// The other copies of replies that more than one file carries.
+    private var others: [ReplyKey: [Slot]] = [:]
 
     /// Every session path the last full scan saw, ascending — the deterministic
     /// order the snapshot assembly walks. `SessionLogParser.sessionFileURLs`
@@ -249,7 +299,7 @@ public final class SessionCorpusIndex {
             reparse(url, path: path, modificationDate: modificationDate, fileSize: fileSize, before: cutoff)
             reparsedCount += 1
         }
-        files = files.filter { seen.contains($0.key) }
+        for path in files.keys where !seen.contains(path) { drop(path: path, before: cutoff) }
         orderedPaths = scannedPaths
         hasScannedFullCorpus = true
         Self.signposter.endInterval(
@@ -291,7 +341,7 @@ public final class SessionCorpusIndex {
                   let modificationDate = values.contentModificationDate,
                   let fileSize = values.fileSize
             else {
-                if files.removeValue(forKey: path) != nil { removedCount += 1 }
+                if drop(path: path, before: cutoff) { removedCount += 1 }
                 remove(path: path)
                 continue
             }
@@ -342,19 +392,210 @@ public final class SessionCorpusIndex {
             "bytes: \(fileSize), events: \(result.events.count)"
         )
 
+        let id = fileID(for: path)
+        let previous = files[path]?.copies ?? []
+        let current = result.events
+            .compactMap { event in event.replyKey.map { KeyedCopy(key: $0, timestamp: event.timestamp) } }
+            .sorted { $0.key < $1.key }
+
+        // Registry first, so the file's own entry below is built against the
+        // final owner of every reply it carries.
+        var changes = OwnershipChanges()
+        updateRegistry(file: id, from: previous, to: current, changes: &changes)
+
+        var counted: [UsageEvent] = []
+        var shadowed: [UsageEvent] = []
+        counted.reserveCapacity(result.events.count)
+        for event in result.events {
+            if let key = event.replyKey, best[key]?.file != id {
+                shadowed.append(event)
+            } else {
+                counted.append(event)
+            }
+        }
         var entry = CachedFile(
             modificationDate: modificationDate,
             fileSize: fileSize,
-            recentEvents: result.events,
+            recentEvents: counted,
             foldedByModel: [:],
             dailyCells: [:],
             skippedCount: result.skippedLines.count,
-            skippedSamples: Array(result.skippedLines.prefix(Self.skippedSampleLimit))
+            skippedSamples: Array(result.skippedLines.prefix(Self.skippedSampleLimit)),
+            copies: current,
+            shadowed: shadowed
         )
         // Fresh events can already be past the cutoff on arrival, so a
         // just-parsed file folds too.
         foldAgedEvents(of: &entry, before: cutoff)
         files[path] = entry
+        applyOwnershipChanges(changes, before: cutoff)
+    }
+
+    // MARK: - Reply registry
+
+    private func fileID(for path: String) -> UInt32 {
+        if let id = fileIDs[path] { return id }
+        let id = UInt32(filePaths.count)
+        fileIDs[path] = id
+        filePaths.append(path)
+        return id
+    }
+
+    /// Whether `lhs` is the copy that should count rather than `rhs`: earlier
+    /// timestamp, then the path that sorts first.
+    private func isPreferred(_ lhs: Slot, over rhs: Slot) -> Bool {
+        if lhs.timestamp != rhs.timestamp { return lhs.timestamp < rhs.timestamp }
+        return filePaths[Int(lhs.file)] < filePaths[Int(rhs.file)]
+    }
+
+    /// Replace the copies `file` registered (`old`) with `new`, both ascending
+    /// by key, touching only keys that differ. A key whose copy kept its
+    /// timestamp is left alone, so appending to a file doesn't reshuffle the
+    /// files that share its history.
+    private func updateRegistry(
+        file: UInt32,
+        from old: [KeyedCopy],
+        to new: [KeyedCopy],
+        changes: inout OwnershipChanges
+    ) {
+        var oldIndex = 0
+        var newIndex = 0
+        while oldIndex < old.count || newIndex < new.count {
+            if newIndex == new.count || (oldIndex < old.count && old[oldIndex].key < new[newIndex].key) {
+                unregister(old[oldIndex], file: file, changes: &changes)
+                oldIndex += 1
+            } else if oldIndex == old.count || new[newIndex].key < old[oldIndex].key {
+                register(new[newIndex], file: file, changes: &changes)
+                newIndex += 1
+            } else {
+                if old[oldIndex].timestamp != new[newIndex].timestamp {
+                    unregister(old[oldIndex], file: file, changes: &changes)
+                    register(new[newIndex], file: file, changes: &changes)
+                }
+                oldIndex += 1
+                newIndex += 1
+            }
+        }
+    }
+
+    private func register(_ copy: KeyedCopy, file: UInt32, changes: inout OwnershipChanges) {
+        let slot = Slot(timestamp: copy.timestamp, file: file)
+        guard let current = best[copy.key] else {
+            best[copy.key] = slot
+            return
+        }
+        if isPreferred(slot, over: current) {
+            best[copy.key] = slot
+            others[copy.key, default: []].append(current)
+            changes.note(copy.key, file: current.file)
+        } else {
+            others[copy.key, default: []].append(slot)
+        }
+    }
+
+    private func unregister(_ copy: KeyedCopy, file: UInt32, changes: inout OwnershipChanges) {
+        if best[copy.key]?.file == file {
+            guard var rest = others[copy.key], !rest.isEmpty else {
+                best[copy.key] = nil
+                return
+            }
+            var winner = 0
+            for index in rest.indices.dropFirst() where isPreferred(rest[index], over: rest[winner]) {
+                winner = index
+            }
+            let next = rest.remove(at: winner)
+            best[copy.key] = next
+            others[copy.key] = rest.isEmpty ? nil : rest
+            changes.note(copy.key, file: next.file)
+        } else if var rest = others[copy.key] {
+            rest.removeAll { $0.file == file }
+            others[copy.key] = rest.isEmpty ? nil : rest
+        }
+    }
+
+    /// Make every other file's totals agree with the registry after an update.
+    ///
+    /// A file that now holds the best copy counts it, moving it out of
+    /// `shadowed`. A file that no longer does stops counting it. If the copy is
+    /// still among its recent events that is a move into `shadowed`. If it has
+    /// been folded, the file is parsed again, which registers nothing new and
+    /// rebuilds its entry with the copy shadowed.
+    private func applyOwnershipChanges(_ initial: OwnershipChanges, before cutoff: Date) {
+        var pending = initial
+        var reparses: [String] = []
+        for (file, keys) in pending.affected {
+            let path = filePaths[Int(file)]
+            guard var entry = files[path] else { continue }
+            var shadowedByKey: [ReplyKey: Int] = [:]
+            for (index, event) in entry.shadowed.enumerated() {
+                if let key = event.replyKey { shadowedByKey[key] = index }
+            }
+            var promoted: [ReplyKey] = []
+            var demoted: Set<ReplyKey> = []
+            for key in keys {
+                let owns = best[key]?.file == file
+                if owns, shadowedByKey[key] != nil {
+                    promoted.append(key)
+                } else if !owns, shadowedByKey[key] == nil {
+                    demoted.insert(key)
+                }
+            }
+            guard !promoted.isEmpty || !demoted.isEmpty else { continue }
+
+            if !promoted.isEmpty {
+                let promotedSet = Set(promoted)
+                var kept: [UsageEvent] = []
+                for event in entry.shadowed {
+                    if let key = event.replyKey, promotedSet.contains(key) {
+                        entry.recentEvents.append(event)
+                    } else {
+                        kept.append(event)
+                    }
+                }
+                entry.shadowed = kept
+                foldAgedEvents(of: &entry, before: cutoff)
+            }
+            if !demoted.isEmpty {
+                var stillRecent: [UsageEvent] = []
+                stillRecent.reserveCapacity(entry.recentEvents.count)
+                var found = Set<ReplyKey>()
+                for event in entry.recentEvents {
+                    if let key = event.replyKey, demoted.contains(key) {
+                        entry.shadowed.append(event)
+                        found.insert(key)
+                    } else {
+                        stillRecent.append(event)
+                    }
+                }
+                entry.recentEvents = stillRecent
+                if found.count < demoted.count { reparses.append(path) }
+            }
+            files[path] = entry
+        }
+        pending.affected = [:]
+
+        for path in reparses {
+            guard let entry = files[path] else { continue }
+            reparse(
+                URL(fileURLWithPath: path),
+                path: path,
+                modificationDate: entry.modificationDate,
+                fileSize: entry.fileSize,
+                before: cutoff
+            )
+        }
+    }
+
+    /// Forget a file that is gone: release its copies so another file's copy of
+    /// the same reply takes over. Returns whether the file was known.
+    @discardableResult
+    private func drop(path: String, before cutoff: Date) -> Bool {
+        guard let entry = files.removeValue(forKey: path) else { return false }
+        let id = fileID(for: path)
+        var changes = OwnershipChanges()
+        for copy in entry.copies { unregister(copy, file: id, changes: &changes) }
+        applyOwnershipChanges(changes, before: cutoff)
+        return true
     }
 
     /// Move `entry`'s events older than `cutoff` into its historical totals.

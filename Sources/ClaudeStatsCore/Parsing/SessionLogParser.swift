@@ -20,6 +20,11 @@ import Glibc
 ///   skipped silently — they're expected, not errors.
 /// - Unknown `entrypoint` values decode to `nil` rather than failing, so a new
 ///   Claude Code surface can't break parsing.
+/// - One reply is one event. Claude Code can write a reply as several lines,
+///   one per content block, each repeating the same `usage`. Lines sharing
+///   `message.id` and `requestId` (see ``ReplyKey``) collapse to the earliest
+///   one within a file, and ``parseAllSessions(inConfigDirectory:)`` does the
+///   same across files. A line without `message.id` is never collapsed.
 public struct SessionLogParser: Sendable {
     public init() {}
 
@@ -33,6 +38,28 @@ public struct SessionLogParser: Sendable {
         public init(events: [UsageEvent] = [], skippedLines: [ClaudeStatsError] = []) {
             self.events = events
             self.skippedLines = skippedLines
+        }
+
+        /// Keep one event per ``ReplyKey``: the earliest by timestamp, and on a
+        /// tie the one that comes first in `events`. The kept event holds the
+        /// position of the first copy. Events without a key are untouched.
+        public mutating func collapseRepeatedReplies() {
+            var positions: [ReplyKey: Int] = [:]
+            var collapsed: [UsageEvent] = []
+            collapsed.reserveCapacity(events.count)
+            for event in events {
+                guard let key = event.replyKey else {
+                    collapsed.append(event)
+                    continue
+                }
+                if let first = positions[key] {
+                    if event.timestamp < collapsed[first].timestamp { collapsed[first] = event }
+                } else {
+                    positions[key] = collapsed.count
+                    collapsed.append(event)
+                }
+            }
+            events = collapsed
         }
 
         /// Field-wise merge, for folding many files into one result.
@@ -132,7 +159,10 @@ public struct SessionLogParser: Sendable {
             modelID: raw.message?.model,
             usage: rawUsage.tokenUsage,
             isSidechain: raw.isSidechain ?? false,
-            sessionID: raw.sessionId
+            sessionID: raw.sessionId,
+            replyKey: raw.message?.id.flatMap { id in
+                id.isEmpty ? nil : ReplyKey(messageID: id, requestID: raw.requestId)
+            }
         )
     }
 
@@ -145,6 +175,8 @@ public struct SessionLogParser: Sendable {
     }
 
     /// Parse the raw bytes of one session file.
+    ///
+    /// Lines of one reply collapse to the earliest copy (see the type docs).
     ///
     /// Splits on `\n` and hands each line to the decoder as-is: no `String`
     /// round-trip, so invalid UTF-8 from a half-written multi-byte character at
@@ -194,6 +226,7 @@ public struct SessionLogParser: Sendable {
                 start = end + 1
             }
         }
+        result.collapseRepeatedReplies()
         return result
     }
 
@@ -211,11 +244,16 @@ public struct SessionLogParser: Sendable {
     ///
     /// A missing or unreadable `projects` directory is not an error: a fresh
     /// install has a config directory with no sessions in it yet.
+    ///
+    /// A reply that appears in more than one file counts once, as the earliest
+    /// copy. Copies with the same timestamp resolve to the file that sorts
+    /// first by path.
     public func parseAllSessions(inConfigDirectory configDirectory: URL) -> ParseResult {
         var result = ParseResult()
         for url in SessionLogParser.sessionFileURLs(inConfigDirectory: configDirectory) {
             result.merge(parse(fileAt: url))
         }
+        result.collapseRepeatedReplies()
         return result
     }
 
@@ -329,9 +367,11 @@ private struct RawLogLine: Decodable {
     var timestamp: String?
     var isSidechain: Bool?
     var sessionId: String?
+    var requestId: String?
     var message: RawMessage?
 
     struct RawMessage: Decodable {
+        var id: String?
         var role: String?
         var model: String?
         var usage: RawUsage?
