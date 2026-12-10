@@ -909,9 +909,10 @@ final class StatuslineCacheReaderTests: XCTestCase {
 
     private let old = StatuslineCacheReader.temporaryFileRetention + 1
 
-    // breaks-if: one of the three places the hook script calls `mktemp` is
-    // left out, so its leftovers pile up. Also breaks if a second pass fails
-    // on what the first removed.
+    // breaks-if: one of the three kinds of leftover (the utilization sidecar
+    // and session files of the current hook script, the single cache file of
+    // older copies) is left out, so it piles up. Also breaks if a second pass
+    // fails on what the first removed.
     func testOldTempFilesOfEveryKindAreRemoved() throws {
         let leftovers = try [
             plant("statusline-utilization-cache.json.1kVpfY", age: old),
@@ -960,8 +961,9 @@ final class StatuslineCacheReaderTests: XCTestCase {
         XCTAssertEqual(kept.filter(exists), kept)
     }
 
-    // breaks-if: the removal stops checking for a regular file, so a directory
-    // with a matching name is deleted with everything in it.
+    // breaks-if: `unlink` is replaced by a recursive removal and the file type
+    // check is dropped too, so a directory with a matching name is deleted with
+    // everything in it.
     func testADirectoryWithATempFileNameIsKept() throws {
         let folder = directory.appendingPathComponent("statusline-cache.json.abcdef", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -972,20 +974,37 @@ final class StatuslineCacheReaderTests: XCTestCase {
         XCTAssertTrue(exists(folder))
     }
 
+    // breaks-if: the `S_IFREG` check is removed, so a symlink with a temp file
+    // name is unlinked.
+    func testASymlinkWithATempFileNameIsKept() throws {
+        let target = try plant("elsewhere", age: old)
+        let link = directory.appendingPathComponent("statusline-cache.json.abcdef")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        // Age the link itself, which is what `lstat` reads.
+        let seconds = Int(now.addingTimeInterval(-old).timeIntervalSince1970)
+        var times = [timeval(tv_sec: seconds, tv_usec: 0), timeval(tv_sec: seconds, tv_usec: 0)]
+        XCTAssertEqual(lutimes(link.path, &times), 0)
+
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertNoThrow(try FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+    }
+
     // breaks-if: a failed removal or a missing directory becomes a crash or
     // stops the pass, so one stuck file keeps all the others.
     func testAFileThatCannotBeRemovedAndAMissingDirectoryAreIgnored() throws {
-        let stuck = try plant("statusline-cache/session-a.json.abcdef", age: old)
-        let other = try plant("statusline-cache.json.abcdef", age: old)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: sessionDirectory.path)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessionDirectory.path)
-        }
+        // The removable files share the stuck one's directory, and one more
+        // sits in the directory processed after it.
+        let stuck = try plant("statusline-cache.json.000000", age: old)
+        let others = try (0..<8).map { try plant("statusline-cache.json.aaaaa\($0)", age: old) }
+            + [plant("statusline-cache/session-a.json.abcdef", age: old)]
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: stuck.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: stuck.path) }
 
         makeReader().removeLeftoverTemporaryFiles()
 
         XCTAssertTrue(exists(stuck))
-        XCTAssertFalse(exists(other))
+        XCTAssertEqual(others.filter(exists), [])
         StatuslineCacheReader(cacheDirectoryURL: directory.appendingPathComponent("absent"))
             .removeLeftoverTemporaryFiles()
     }
