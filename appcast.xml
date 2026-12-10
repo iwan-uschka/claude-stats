@@ -2,5 +2,20 @@
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
     <title>Claude Stats</title>
+    <item>
+      <title>Version 0.9.19</title>
+      <pubDate>Thu, 10 Dec 2026 19:11:57 +0100</pubDate>
+      <sparkle:version>0.9.19</sparkle:version>
+      <sparkle:shortVersionString>0.9.19</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Changed</h3>
+<ul>
+<li>Releases are now signed for Sparkle and listed in <code>appcast.xml</code>, so installed copies can find and install them.</li>
+<li>The app now installs updates itself with Sparkle instead of opening the release page, with two switches and a check button in Settings → Updates.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/iwan-uschka/claude-stats/releases/download/v0.9.19/ClaudeStats-v0.9.19.zip" length="2008069" type="application/octet-stream" sparkle:edSignature="Y97A8ZSmeUtq5c5ii4U4q9llnoINR/nDbTS0S1KaWQdOTi7ZhGvyxdvRXSJ+yLXDDdOqSLok303FL65QnUoBBA=="/>
+    </item>
   </channel>
 </rss>
