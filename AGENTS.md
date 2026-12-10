@@ -1296,7 +1296,8 @@ statusline cache on its own" above).
 ### Settings
 
 Panes: General (launch at login), Display, Refresh (poll interval), Quota source
-(the optional `cswap` toggle and binary path, then the statusline hook), About.
+(the optional `cswap` toggle and binary path, then the statusline hook), Updates
+(the two Sparkle switches and the "Check for Updates…" button).
 Every preference is written through the moment it changes (there is no Apply
 button) and read back on the next launch from `UserDefaults` under a
 `de.bitgrip.claude-stats.` key. `AppModel` takes the defaults object as an init parameter, so a test exercises persistence in its own
@@ -1324,12 +1325,43 @@ suite rather than in whatever domain the process happens to have.
 
 - Native Swift/SwiftUI, Swift Package Manager. No Electron, no Tauri.
 - Release process (`make_app.sh` + `make_release.sh`): hand-rolled
-  `Info.plist`, `actool` for the asset catalog, ad-hoc `codesign --sign -`
-  (unsigned, no notarization; users click through Gatekeeper once), zip +
-  sha256, `gh release create`. Direct-download distribution, not the Mac App
-  Store (App Sandbox would need security-scoped bookmarks just to read
-  `~/.claude`, real friction for no benefit here).
-- Self-update-check polls the GitHub releases API (`UpdateChecker.swift`).
+  `Info.plist`, `actool` for the asset catalog, `Sparkle.framework` copied in
+  with `ditto`, signed with the self-signed "Claude Stats Signing" identity
+  (no hardened runtime, no notarization; users click through Gatekeeper once
+  on the first manual install), zip + sha256, `gh release create`.
+  Direct-download distribution, not the Mac App Store (App Sandbox would need
+  security-scoped bookmarks just to read `~/.claude`, real friction for no
+  benefit here).
+- Updates come from Sparkle 2 (SwiftPM, `ClaudeStats` target only). Only
+  `Sources/ClaudeStats/Updater.swift` imports it, enforced by
+  `SparkleImportGuardTests`. `AppModel` sees it through `UpdaterControlling`
+  (in `ClaudeStatsCore`, with `UpdateSettings` and `UpdateErrorPolicy`), so
+  tests use a stub and never start Sparkle. The updater starts only from a
+  `.app` bundle: a `swift run` binary has no `Info.plist` with the feed.
+  Notes:
+  - The two Settings switches live in the app's own defaults
+    (`UpdateSettings`) and are copied onto Sparkle at every start and change.
+    Sparkle's stored copy is never read back. The delegate answers `false`
+    to Sparkle's permission prompt.
+  - `didAbortWithError` goes through `UpdateErrorPolicy`: "no update" and a
+    cancelled install are not logged, anything else is, with its chain of
+    underlying errors.
+  - `Info.plist` carries `SUFeedURL` (the `appcast.xml` on `main`),
+    `SUScheduledCheckInterval` (86400) and, when `Resources/SparklePublicKey.txt`
+    holds a valid key, `SUPublicEDKey`. `scripts/sparkle_public_key.sh` owns
+    the key rule (one line, 44 characters of base64): exit 2 for a missing or
+    empty file (warning, nothing installable), exit 1 for a malformed one
+    (build stops).
+  - Signing sits in `scripts/sign_app.sh` (parts inside out, then the app,
+    then `codesign --verify --deep --strict`) and `scripts/signing_identity.sh`
+    (`security find-identity -p codesigning` without `-v`, because a
+    self-signed certificate is listed as not trusted; only no status or
+    `CSSMERR_TP_NOT_TRUSTED` counts, so an expired certificate is missing).
+    It returns the certificate's hash, so an old expired certificate of the
+    same name cannot make `codesign` ambiguous. No identity means an ad-hoc
+    signature and a warning, unless `CLAUDE_STATS_REQUIRE_IDENTITY=1`.
+  - Signing and publishing the appcast is not part of `make_app.sh` yet. Until
+    it exists, a build checks for updates, gets a 404 for the feed and logs it.
 - `assets/claude-mark.svg` is the source for both the status-item glyph and
   the generated `AppIcon.appiconset`. Regenerate PNG sizes from it rather
   than hand-drawing a new mark.
@@ -1338,7 +1370,7 @@ suite rather than in whatever domain the process happens to have.
 
 - `bash make_app.sh <x.y.z>` builds `.build/release/ClaudeStats`, assembles
   `ClaudeStats.app`, runs `actool` over
-  `Sources/ClaudeStats/Assets.xcassets`, writes `Info.plist`, ad-hoc-signs.
+  `Sources/ClaudeStats/Assets.xcassets`, writes `Info.plist`, embeds Sparkle, signs.
   Omit the version to take the newest released one from `CHANGELOG.md`.
 - `bash make_release.sh <x.y.z>` stamps `[Unreleased]` in `CHANGELOG.md`,
   calls `make_app.sh`, zips with a SHA-256 sidecar, prints the

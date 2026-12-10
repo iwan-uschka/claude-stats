@@ -202,6 +202,24 @@ final class AppModel: ObservableObject {
     /// with, starting at the one loaded at launch.
     private var committedCswapPath: String?
 
+    /// The two update switches in Settings. This is the source of truth;
+    /// Sparkle's own stored copy is overwritten from it, never read back.
+    @Published private(set) var updateSettings: UpdateSettings
+    /// `true` while an update check runs, whoever started it. Settings
+    /// disables its button meanwhile.
+    @Published private(set) var isCheckingForUpdates = false
+    /// `true` once ``startUpdater()`` has handed the settings to a started
+    /// updater. Stays `false` for a `swift run` binary.
+    @Published private(set) var updaterStarted = false
+
+    /// `nil` in tests that don't care about updates and when the build has
+    /// none to offer.
+    private let updater: (any UpdaterControlling)?
+    /// Whether the process runs from a `.app` bundle. Sparkle reads its feed
+    /// and key from the bundle's `Info.plist`, so a bare binary starts no
+    /// updater. Injected so a test can cover both cases.
+    private let runsFromAppBundle: Bool
+
     /// Where every preference is read and written. Injected so a test can
     /// exercise persistence in its own suite instead of writing into whatever
     /// domain the process happens to have.
@@ -217,6 +235,8 @@ final class AppModel: ObservableObject {
         usageStore: any UsageStoring,
         promoNoticeProvider: any PromoNoticeProviding,
         usingSampleData: Bool = false,
+        updater: (any UpdaterControlling)? = nil,
+        runsFromAppBundle: Bool = !BuildEnvironment.isDevelopmentBuild,
         defaults: UserDefaults = .standard,
         calendar: Calendar = .current,
         now: @escaping @Sendable () -> Date = { Date() }
@@ -225,9 +245,12 @@ final class AppModel: ObservableObject {
         self.usageStore = usageStore
         self.promoNoticeProvider = promoNoticeProvider
         self.usingSampleData = usingSampleData
+        self.updater = updater
+        self.runsFromAppBundle = runsFromAppBundle
         self.defaults = defaults
         self.calendar = calendar
         self.now = now
+        self.updateSettings = UpdateSettings.load(from: defaults)
 
         let stored = defaults.double(forKey: Self.pollIntervalDefaultsKey)
         self.quotaPollInterval = Self.pollIntervalOptions.contains(stored) ? stored : 60
@@ -241,6 +264,46 @@ final class AppModel: ObservableObject {
         let cswapSettings = CswapSettings.load(from: defaults)
         self.cswapSettings = cswapSettings
         self.committedCswapPath = cswapSettings.trimmedCustomPath
+
+        updater?.onCheckingChanged = { [weak self] checking in
+            self?.isCheckingForUpdates = checking
+        }
+    }
+
+    // MARK: - Updates
+
+    /// Starts the updater with the stored settings. Does nothing without an
+    /// updater or outside an app bundle. `ClaudeStatsApp` is the only caller.
+    func startUpdater() {
+        guard let updater, runsFromAppBundle, !updaterStarted else { return }
+        updater.start(settings: updateSettings)
+        updaterStarted = true
+    }
+
+    /// Whether Settings may offer "Check for Updates…".
+    var canCheckForUpdates: Bool { updaterStarted && !isCheckingForUpdates }
+
+    func checkForUpdates() {
+        guard canCheckForUpdates else { return }
+        updater?.checkForUpdates()
+    }
+
+    func setAutomaticallyChecksForUpdates(_ enabled: Bool) {
+        updateSettings.automaticallyChecks = enabled
+        updateSettingsChanged()
+    }
+
+    func setAutomaticallyDownloadsUpdates(_ enabled: Bool) {
+        // The switch is disabled while checks are off. Ignoring the call here
+        // keeps the stored choice from changing behind a disabled control.
+        guard updateSettings.canChooseAutomaticDownload else { return }
+        updateSettings.automaticallyDownloads = enabled
+        updateSettingsChanged()
+    }
+
+    private func updateSettingsChanged() {
+        updateSettings.save(to: defaults)
+        if updaterStarted { updater?.apply(updateSettings) }
     }
 
     /// Turns the `cswap` source on or off, persists it, and polls straight
@@ -365,7 +428,7 @@ final class AppModel: ObservableObject {
     func refresh(force: Bool = false) -> Task<Void, Never>? {
         reloadLocalStats()
 
-        let shouldPollQuota = force || shouldRunUpdateCheck(lastCheck: lastQuotaPoll, now: Date(), interval: quotaPollInterval)
+        let shouldPollQuota = force || isRefreshDue(lastRun: lastQuotaPoll, now: Date(), interval: quotaPollInterval)
         guard shouldPollQuota else { return nil }
         lastQuotaPoll = Date()
 

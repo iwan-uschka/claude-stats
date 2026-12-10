@@ -4,6 +4,11 @@ import PackageDescription
 let package = Package(
     name: "ClaudeStats",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        // In-app updates. Only the `ClaudeStats` target links it;
+        // `ClaudeStatsCore` stays free of it (see `Updater.swift`).
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
+    ],
     targets: [
         // Data layer: models, protocols, parsing, watching, quota.
         .target(
@@ -13,7 +18,10 @@ let package = Package(
         // Menu bar app.
         .executableTarget(
             name: "ClaudeStats",
-            dependencies: ["ClaudeStatsCore"],
+            dependencies: [
+                "ClaudeStatsCore",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             path: "Sources/ClaudeStats",
             // The app icon catalog is compiled by `actool` in make_app.sh, not
             // by SwiftPM (the CLI toolchain has no asset-catalog build rule).

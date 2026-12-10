@@ -110,14 +110,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             quotaProvider: quotaProvider,
             usageStore: usageStore,
             promoNoticeProvider: promoNoticeProvider,
-            usingSampleData: usingSampleData
+            usingSampleData: usingSampleData,
+            updater: Updater()
         )
         self.usageStore = nil
         self.model = model
         statusItemController = StatusItemController(model: model)
         model.refresh(force: true)
         model.startBackgroundPolling()
-        UpdateChecker.shared.startPeriodicChecks()
+        model.startUpdater()
 
         // Watch only the session-log tree, not the whole config root: Claude
         // Code continuously writes `todos/`, `history.jsonl`,

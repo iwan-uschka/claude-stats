@@ -54,7 +54,7 @@ struct SettingsView: View {
             Divider()
             quotaSourceSection
             Divider()
-            aboutSection
+            updatesSection
             Spacer(minLength: 0)
         }
         .padding(20)
@@ -524,14 +524,32 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - About
+    // MARK: - Updates
 
-    private var aboutSection: some View {
-        HStack {
-            Text("About").font(.headline)
-            Spacer()
-            Button("Check for Updates…") { UpdateChecker.shared.check(silent: false) }
-                .controlSize(.small)
+    private var updatesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Updates").font(.headline)
+                Spacer()
+                Button("Check for Updates…") { model.checkForUpdates() }
+                    .controlSize(.small)
+                    .disabled(!model.canCheckForUpdates)
+            }
+            Toggle(
+                "Check for updates automatically",
+                isOn: Binding(
+                    get: { model.updateSettings.automaticallyChecks },
+                    set: { model.setAutomaticallyChecksForUpdates($0) }
+                )
+            )
+            Toggle(
+                "Download and install updates automatically",
+                isOn: Binding(
+                    get: { model.updateSettings.automaticallyDownloads },
+                    set: { model.setAutomaticallyDownloadsUpdates($0) }
+                )
+            )
+            .disabled(!model.updateSettings.canChooseAutomaticDownload)
         }
     }
 

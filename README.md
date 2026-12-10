@@ -18,7 +18,7 @@ any), filled bottom-up. Click it for the popover:
 Pre-built releases (macOS app bundle, zipped) are available on the
 [Releases page](https://github.com/iwan-uschka/claude-stats/releases).
 
-> **Note:** the app is unsigned — right-click → Open on first launch to bypass Gatekeeper.
+> **Note:** the app is signed with a self-signed certificate, not an Apple Developer ID, and is not notarized. Right-click → Open on first launch to bypass Gatekeeper. After that, the app updates itself with [Sparkle](https://sparkle-project.org): it checks the appcast once a day, and **Settings → Updates** has switches for the daily check and for installing without asking, plus a "Check for Updates…" button. An update Sparkle downloads itself opens without a Gatekeeper prompt.
 
 > **Note:** move the app to `/Applications` before enabling **Settings → General →
 > Launch at login** — the login item records the bundle's location, so
@@ -90,7 +90,7 @@ switches the bars with it.
 bash make_app.sh 0.1.0
 ```
 
-This produces `ClaudeStats.app` in the project root — a release binary assembled into a proper macOS app bundle, compiled asset catalog (icon), and ad-hoc signed. Omit the version to take the latest `[x.y.z]` entry from `CHANGELOG.md`.
+This produces `ClaudeStats.app` in the project root — a release binary assembled into a proper macOS app bundle, compiled asset catalog (icon), the embedded Sparkle framework, and signed with the `Claude Stats Signing` certificate from your login keychain (override the name with `CLAUDE_STATS_SIGN_IDENTITY`; without the certificate the build is signed ad hoc and warns, and `CLAUDE_STATS_REQUIRE_IDENTITY=1` turns that into an error). If `Resources/SparklePublicKey.txt` holds Sparkle's public key, it goes into `Info.plist` as `SUPublicEDKey`; without it the app checks for updates but installs none. Omit the version to take the latest `[x.y.z]` entry from `CHANGELOG.md`.
 
 ## Publishing a release
 

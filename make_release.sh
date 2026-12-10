@@ -76,8 +76,8 @@ echo "→ Zipping ClaudeStats.app → ${ZIPFILE}..."
 rm -f "${ZIPFILE}" "${ZIPFILE}.sha256"
 zip -r --symlinks "${ZIPFILE}" ClaudeStats.app
 
-# The app is unsigned and un-notarized, so a published checksum is the only
-# integrity signal users have for the download.
+# The app is self-signed and un-notarized, so a published checksum is the only
+# integrity signal users have for the first, manual download.
 shasum -a 256 "${ZIPFILE}" > "${ZIPFILE}.sha256"
 
 echo ""
@@ -96,5 +96,5 @@ echo "     gh release create ${TAG} ${ZIPFILE} ${ZIPFILE}.sha256 \\"
 echo "       --title \"ClaudeStats ${VERSION}\" \\"
 echo "       --notes-file <(awk \"/^\#\# \[${VERSION}\]/{found=1; next} found && /^\#\# \[/{exit} found{print}\" CHANGELOG.md)"
 echo ""
-echo "  Note for users: the app is unsigned — on macOS 15+ they must allow it under"
+echo "  Note for users: the app is self-signed, not notarized — on macOS 15+ they must allow it under"
 echo "  System Settings → Privacy & Security after the first blocked launch attempt."
