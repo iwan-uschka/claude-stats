@@ -37,6 +37,7 @@ final class LocalLogUsageStoreTests: XCTestCase {
         for name in fixtures {
             result.merge(parser.parse(fileAt: try Self.fixtureURL(name)))
         }
+        result.collapseRepeatedReplies()
         let now = Self.referenceNow
         return LocalLogUsageStore(
             events: result.events,
@@ -660,6 +661,25 @@ final class LocalLogUsageStoreTests: XCTestCase {
         let naiveConcatenation = store.events + outOfOrder
         XCTAssertNotEqual(naiveConcatenation.map(\.timestamp), merged.events.map(\.timestamp))
         XCTAssertEqual(merged.events.map(\.timestamp), merged.events.map(\.timestamp).sorted())
+    }
+
+    // breaks-if: the documented contract changes, i.e. `adding` starts dropping
+    // events whose ReplyKey the store already holds without the doc saying so.
+    func testAddingDoesNotDeduplicateByReplyKey() throws {
+        let now = Self.referenceNow
+        let key = ReplyKey(messageID: "msg_1", requestID: "req_1")
+        let reply = UsageEvent(
+            timestamp: now.addingTimeInterval(-60),
+            entrypoint: .cli,
+            modelID: "claude-sonnet-5",
+            usage: TokenUsage(inputTokens: 10),
+            replyKey: key
+        )
+        let store = LocalLogUsageStore(events: [reply], calendar: Self.utcCalendar, now: { now })
+        let merged = store.adding(events: [reply])
+
+        XCTAssertEqual(merged.events.count, 2)
+        XCTAssertEqual(try merged.entrypointBreakdown(for: .fiveHour).tokens(for: .cli), 20)
     }
 
     func testEventsInRangeIsInclusiveAtBothEnds() throws {
