@@ -192,7 +192,7 @@ enum QuotaJSON {
     /// `first` are stable across polls.
     ///
     /// Deduplicated by label: ``QuotaScopedLimit/id`` is the label, and
-    /// `scopeLimit(_:)`'s `scope.surface` fallback means two entries can
+    /// `scopedLimit(_:)`'s `scope.surface` fallback means two entries can
     /// legitimately share one (e.g. two surfaces reporting the same model
     /// name), which would otherwise hand `ForEach` a duplicate identity. The
     /// entry kept is whichever sorted first — the higher percentage.
@@ -200,7 +200,15 @@ enum QuotaJSON {
         guard let entries = limitsKeys.lazy.compactMap({ root[$0] as? [Any] }).first else {
             return []
         }
-        let sorted = entries.compactMap(scopedLimit).sorted {
+        return sortedUniqueScopedLimits(entries.compactMap(scopedLimit))
+    }
+
+    /// Highest percentage first, ties broken by label, then the first of each
+    /// label (case-insensitive) kept. Shared by ``scopedLimits(in:)`` and
+    /// ``CswapQuotaProvider``, so both sources hand the popover rows in the
+    /// same order.
+    static func sortedUniqueScopedLimits(_ limits: [QuotaScopedLimit]) -> [QuotaScopedLimit] {
+        let sorted = limits.sorted {
             $0.percentUsed == $1.percentUsed
                 ? $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending
                 : $0.percentUsed > $1.percentUsed

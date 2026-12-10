@@ -2,13 +2,15 @@ import Foundation
 
 /// Source of live account-wide quota percentages (tier 2 of the data layer).
 ///
-/// Two real implementations, both reporting Anthropic's own numbers:
+/// Three real implementations, all reporting Anthropic's own numbers:
+/// ``CswapQuotaProvider`` (the third-party switcher's `status --json`;
+/// `.cswap`, optional, and the primary whenever it is installed and answers),
 /// ``StatuslineCacheReader`` (our `statusLine` hook's disk cache; `.official`,
-/// opt-in, and the primary) and ``CachedUtilizationReader`` (Claude Code's own
-/// cached blob in `~/.claude.json`; `.cachedOfficial`, needs no setup, and the
-/// backup for machines where the hook isn't installed or has gone quiet).
-/// ``FreshestQuotaProvider`` composes them and is what the app actually wires
-/// up.
+/// opt-in, and the primary without `cswap`) and ``CachedUtilizationReader``
+/// (Claude Code's own cached blob in `~/.claude.json`; `.cachedOfficial`, needs
+/// no setup, and the backup for machines where the hook isn't installed or has
+/// gone quiet). ``FreshestQuotaProvider`` composes them and is what the app
+/// actually wires up.
 ///
 /// `async` because the real implementations do file I/O.
 public protocol QuotaProviding: Sendable {
@@ -28,12 +30,13 @@ public protocol QuotaProviding: Sendable {
     /// the account-wide numbers. A scoped row carries no freshness claim of its
     /// own to invalidate — see ``QuotaScopedLimit``.
     ///
-    /// Both real implementations override this, because both can now report
-    /// `weekly_scoped`: ``CachedUtilizationReader`` reads it out of
-    /// `cachedUsageUtilization`, and ``StatuslineCacheReader`` reads the copy
-    /// the helper script snapshots into its cache file. The default
-    /// implementation just reads them off ``currentSnapshot()``, which stays
-    /// correct for a source with no separate staleness gate to bypass.
+    /// ``CachedUtilizationReader`` and ``StatuslineCacheReader`` override this,
+    /// because both can report `weekly_scoped`: the first reads it out of
+    /// `cachedUsageUtilization`, the second reads the copy the helper script
+    /// snapshots into its cache file. ``CswapQuotaProvider`` uses the default
+    /// implementation, which reads the rows off ``currentSnapshot()`` and so
+    /// keeps that source's staleness gate. That is correct for a source with no
+    /// separate staleness gate to bypass.
     func currentScopedWeekly() async throws -> [QuotaScopedLimit]
 
     /// Best-effort usage credits, bypassing this source's own staleness gate —
@@ -41,11 +44,11 @@ public protocol QuotaProviding: Sendable {
     /// the same reason: a month-to-date spend total an hour behind is still the
     /// right number to show, whatever the windows captured beside it are doing.
     ///
-    /// Also overridden by both real implementations, and for the same reason —
-    /// `spend` reaches ``StatuslineCacheReader`` through the same copy that
-    /// brings it `weekly_scoped`. The default implementation reads it off
-    /// ``currentSnapshot()``, which is right for a source with no separate gate
-    /// to bypass.
+    /// Overridden by ``CachedUtilizationReader`` and ``StatuslineCacheReader``
+    /// for the same reason: `spend` reaches ``StatuslineCacheReader`` through
+    /// the same copy that brings it `weekly_scoped`. ``CswapQuotaProvider`` uses
+    /// the default implementation, which reads it off ``currentSnapshot()`` and
+    /// is right for a source with no separate gate to bypass.
     func currentUsageCredits() async throws -> UsageCreditsReading
 
     /// The account Claude Code is logged in as right now, or `nil` when this
@@ -327,6 +330,8 @@ extension ClaudeStatsError: LocalizedError {
                 return "Quota data is stale (hasn't reported in \(ageText)). Open a terminal running Claude Code to refresh it."
             case .cachedOfficial:
                 return "Quota data is stale (hasn't reported in \(ageText)). Claude Code hasn't refreshed its own usage cache yet — this isn't triggered by having a terminal open, and can take a while."
+            case .cswap:
+                return "Quota data is stale (cswap last fetched usage \(ageText) ago). Run `cswap status` in a terminal to see why it can't refresh."
             }
         case .unexpectedQuotaResponse(let message):
             return "Quota source returned something unexpected: \(message)"

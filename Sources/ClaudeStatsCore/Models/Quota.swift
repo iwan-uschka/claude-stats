@@ -28,10 +28,11 @@ public struct QuotaWindow: Sendable, Hashable, Codable {
     }
 
     /// A window is live until its reset has passed, and one with no
-    /// `resets_at` at all can't be shown to have expired. Both quota readers
-    /// drop an account-wide window (five-hour, seven-day) that isn't — its
-    /// percentage describes a window that no longer exists — so the rule lives
-    /// here, where they can't drift apart. The per-model ``QuotaScopedLimit``
+    /// `resets_at` at all can't be shown to have expired. Every quota reader
+    /// (statusline, cached state, `cswap`) drops an account-wide window
+    /// (five-hour, seven-day) that isn't, because its percentage describes a
+    /// window that no longer exists. So the rule lives here, where they can't
+    /// drift apart. The per-model ``QuotaScopedLimit``
     /// rows are not filtered: they mostly carry no `resets_at` at all.
     public func isLive(asOf now: Date) -> Bool {
         resetsAt.map { $0 >= now } ?? true
@@ -85,7 +86,7 @@ public enum QuotaWindowKind: String, Sendable, Hashable, Codable, CaseIterable {
 
 /// How trustworthy a ``QuotaSnapshot`` is.
 ///
-/// Both cases carry Anthropic's own numbers — neither is an estimate. They
+/// Every case carries Anthropic's own numbers; none is an estimate. They
 /// differ only in how directly the reading reached us, which is a freshness
 /// distinction, not an accuracy one.
 public enum QuotaConfidence: String, Sendable, Codable {
@@ -102,16 +103,24 @@ public enum QuotaConfidence: String, Sendable, Codable {
     /// constantly for unrelated keys.
     case cachedOfficial = "official (cached)"
 
+    /// The active account's reading from the third-party switcher `cswap`
+    /// (``CswapQuotaProvider``), which polls Anthropic's usage endpoint with
+    /// that account's own token. Seconds to a few minutes old. The account it
+    /// names comes from `cswap`'s own report, and ``CswapQuotaProvider`` swaps
+    /// in the state file's `oauthAccount` only when the two describe the same
+    /// login.
+    case cswap = "official (cswap)"
+
     /// Full label, shown in Settings where there is room to spell it out.
     public var displayLabel: String { rawValue }
 
-    /// What the popover's source tag shows: nothing for a statusline capture
-    /// (both sources carry Anthropic's own numbers, so "official"
-    /// distinguished nothing), `cached` for the backup — the one fact worth a
-    /// word, because that reading can be an hour behind.
+    /// What the popover's source tag shows: nothing for a statusline or
+    /// `cswap` capture (every source carries Anthropic's own numbers, so
+    /// "official" distinguished nothing), `cached` for the backup — the one
+    /// fact worth a word, because that reading can be an hour behind.
     public var tagLabel: String? {
         switch self {
-        case .official: nil
+        case .official, .cswap: nil
         case .cachedOfficial: "cached"
         }
     }

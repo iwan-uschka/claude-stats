@@ -82,12 +82,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.usingSampleData = usingSampleData
         self.usageStore = usageStore
 
-        // Both account-wide sources, newest reading wins: Claude Code's own
-        // cached `cachedUsageUtilization` blob (no setup required) and the
-        // statusline hook's disk cache (opt-in, but seconds rather than
-        // minutes old). Still no estimate fallback — when neither has a
-        // reading, `AppModel.refresh()` surfaces the error rather than a guess.
-        self.quotaProvider = FreshestQuotaProvider()
+        // `cswap` first when it is installed and enabled (Settings, read on
+        // every poll), then the statusline hook's disk cache, then Claude
+        // Code's own cached `cachedUsageUtilization` blob (no setup required).
+        // Still no estimate fallback: when none has a reading,
+        // `AppModel.refresh()` surfaces the error rather than a guess. One
+        // `ActiveAccountReader` is shared by the `cswap` and statusline
+        // sources, so they parse the state file once per change between them.
+        // Claude Code's cached-blob reader keeps its own fingerprint and parse.
+        let activeAccount = ActiveAccountReader()
+        self.quotaProvider = FreshestQuotaProvider(
+            cswap: CswapQuotaProvider(
+                settings: { CswapSettings.load(from: .standard) },
+                activeAccount: activeAccount
+            ),
+            activeAccount: activeAccount
+        )
         self.promoNoticeProvider = RateLimitPromoNoticeReader()
 
         super.init()

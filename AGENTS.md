@@ -38,14 +38,19 @@ Two independent tiers, deliberately decoupled:
    `claude-vscode`, `sdk-cli` (Agent SDK / subagents / workflows / headless
    `-p` runs). Only sees sessions whose JSONL lives on this Mac's disk.
 2. **Live account-wide quota % (secondary, no estimate fallback).** Two
-   sources, both carrying Anthropic's own numbers, composed by
-   `Sources/ClaudeStatsCore/Quota/FreshestQuotaProvider.swift`: the statusline
-   hook is the **primary** and wins outright when it succeeds; the
+   built-in sources plus one optional one, all carrying Anthropic's own
+   numbers, composed by
+   `Sources/ClaudeStatsCore/Quota/FreshestQuotaProvider.swift`. When the
+   third-party switcher `cswap` is installed, enabled and answers, its reading
+   goes first (see "The optional `cswap` source" below). Otherwise the
+   statusline hook is the **primary** and wins outright when it succeeds; the
    `cachedUsageUtilization` reader is the **backup**, consulted only when the
    hook has failed, is missing, or has gone stale. (It used to be a freshness
    compare where the newer `capturedAt` won, which was right while the hook could
    only report two of the four bars; it now reports all four.) One source being
-   down is invisible; an error only surfaces when **both** fail.
+   down is invisible; an error only surfaces when **every** source fails, and
+   without `cswap` the app behaves exactly as it did before that source
+   existed.
    **This tier is account-wide, not machine-wide.** It already reflects AFK
    docker-loop usage automatically, *because* those containers reauthenticate
    as the same Anthropic account (confirmed: no separate API keys). That case
@@ -76,11 +81,69 @@ Two independent tiers, deliberately decoupled:
        `$HOME`). `CachedUtilizationReader` takes the account from its own
        payload's `accountUuid`, filled out from `oauthAccount` when the uuids
        agree.
-     - **No third-party switcher is consulted, deliberately.** Not `cswap` /
-       claude-swap, not `~/.claude-swap-backup`, not anything else. The
-       readings have to come from Claude Code's own files, or the app would be
-       correct only on machines running whichever tool we bet on. The state
-       file is right on every machine, switcher or not.
+     - **The passive sources never consult a switcher.** Identity for the
+       statusline cache and `cachedUsageUtilization` comes from Claude Code's
+       own state file only, never from `~/.claude-swap-backup` or any other
+       switcher's files, because the state file is right on every machine,
+       switcher or not. The one switcher the app talks to is `cswap`, and only
+       as a separate, optional source through its documented `--json`
+       interface (below). Without it, the two passive sources work as before.
+     - **The optional `cswap` source** (`CswapQuotaProvider`, confidence
+       `.cswap`, displayed as `official (cswap)`). The two passive sources
+       carry no account identity of their own, so after a login switch they
+       can show the previous account's numbers until fresh readings arrive.
+       [claude-swap](https://github.com/realiti4/claude-swap)'s `cswap` polls
+       `/api/oauth/usage` with each account's own token, so its reading is
+       right for the active account from the first poll.
+       - **Only `cswap status --json` is read**, run as a subprocess.
+         `schemaVersion: 1`, additive contract: unknown fields are ignored,
+         any other version is refused. The app never calls the endpoint
+         itself and never reads `~/.claude-swap-backup/cache/usage.json`
+         (internal, schema v2). A run takes about 0.25 s and is served from
+         `cswap`'s own 180 s cache, so polls don't spend the endpoint's rate
+         budget. `cswap` already reports `usage: null` for a measurement
+         older than its own 5-minute trust limit; the app's 10-minute
+         staleness gate on `usageFetchedAt` sits behind that.
+       - **Every failure falls back** to the hook-then-backup ladder: binary
+         missing or not executable, turned off, a launch failure, a timeout
+         (8 s, `CswapQuotaProvider.defaultTimeout`, waited off the main
+         actor; a run still going is killed), a non-zero exit, output that
+         isn't a JSON object, another `schemaVersion`, a top-level `error`
+         object, `active` missing or `null`, `managed` not `true`,
+         `usage: null`, both windows absent or expired (`QuotaWindow.isLive`),
+         or a missing or stale `usageFetchedAt`. "Not installed" and "off"
+         are `noQuotaSourceAvailable`, the lowest-ranked error, so they never
+         change the error a machine without `cswap` shows. A run the user
+         could act on (`token_expired`, a crash) is
+         `unexpectedQuotaResponse`, ranked with the passive sources' errors
+         when every source fails.
+       - **Mapping.** `fiveHour` / `sevenDay` `pct` and `resetsAt` become the
+         two windows (`resetsAt` may be absent; it carries microseconds and
+         `+00:00`). `usageFetchedAt` (`Z`) is `capturedAt`. `scoped[]`
+         entries become `scopedWeekly`, labelled from `name` and sorted and
+         deduplicated the way `weekly_scoped` rows are. Usage credits are not
+         taken from `cswap`: `FreshestQuotaProvider` backfills them, and
+         scoped rows when `cswap` sent none, from `cachedUsageUtilization`
+         as it does for a hook reading.
+       - **Account.** `cswap` names the account by `email`,
+         `organizationName` and `organizationUuid`, with no account uuid.
+         When the state file's `oauthAccount` is the same login (same email,
+         or same organisation uuid when either side lacks an email; email
+         decides when both have one, because two logins can share an
+         organisation) the snapshot carries that `QuotaAccount` unchanged.
+         Otherwise it carries `cswap`'s description under a synthetic uuid,
+         `cswap:<email>` (or `cswap:<organisationUuid>`), and the backfill
+         is skipped, because the backup's credits would belong to the state
+         file's login. `currentAccount()`, which drives the switch
+         detection below, still reads the state file only. The mislabel
+         guard never sees a `cswap` reading: it filters statusline cache
+         files inside `StatuslineCacheReader` and nothing else.
+       - **Settings.** On by default and used whenever a binary is found.
+         GUI apps don't get `~/.local/bin` on `PATH`, so `CswapSettings`
+         probes `~/.local/bin/cswap`, `/opt/homebrew/bin/cswap` and
+         `/usr/local/bin/cswap`, unless the user typed a path, which is then
+         the only one probed. The provider reads the settings from
+         `UserDefaults` on every poll, so a change applies on the next poll.
      - **Merging is per account group, never across them.** Files stamped with
        the same uuid form a group; unstamped files (a script copy from before
        the stamp, a machine without `jq`, the legacy single file) form one
@@ -341,13 +404,15 @@ Two independent tiers, deliberately decoupled:
        covers a machine with no hook installed, so nothing in the UI treats
        installing it as required; the Settings pane's "freshness booster"
        framing has not been revisited since the priority flip.
-   - Neither source falling back to an estimate is deliberate. A prior version
+   - No source falling back to an estimate is deliberate. A prior version
      of this app also polled the undocumented `oauth/usage` endpoint
      (`experimental` confidence) and, failing that, estimated usage from local
      token counts against the detected plan's budget (`local_estimate`
      confidence). Both were removed: the app is meant to show the account's
      real rate-limit window, not a guess, so a source that can't do that
-     shouldn't silently stand in for one that can.
+     shouldn't silently stand in for one that can. The optional `cswap`
+     source does not bring the endpoint back: the app still never calls it,
+     and what `cswap` reports is the account's real reading, not an estimate.
    - **Promo notices (decoration, never an error).** Alongside the config tree,
      Claude Code keeps a state file it writes for itself, `~/.claude.json`.
      Among its
@@ -612,9 +677,9 @@ me@example.com                  cached
                                     account from the unstamped fallback.
                                     The trailing tag is `cached` while Claude
                                     Code's own cached reading serves, and
-                                    absent once the statusline hook is
-                                    installed and has fired. "official" is
-                                    never printed, since both sources are. No
+                                    absent for a statusline or `cswap`
+                                    reading. "official" is never printed,
+                                    since every source is. No
                                     age and no `· stale` suffix: freshness is
                                     not displayed; an over-threshold reading
                                     shows the terracotta warning line instead.
@@ -1214,13 +1279,13 @@ Refresh   Clear Quota Cache   Settings        Quit
 
 The source tag names the source only when it is the backup: `cached` (Claude
 Code's own cached reading, the zero-setup default) versus nothing at all (a
-statusline capture, once that hook is installed). Both are Anthropic's own
-numbers, so the word "official" is not printed, and neither the reading's age
-nor a "stale" marker is shown. Staleness surfaces only as the terracotta
-warning line. Settings still spells out the full `QuotaConfidence.displayLabel`. No
-estimate fallback: with neither
-source reporting, the popover shows an error instead of a number; a
-real-but-old reading keeps the last numbers with a terracotta staleness warning.
+statusline capture, once that hook is installed, or a `cswap` reading). All of
+them are Anthropic's own numbers, so the word "official" is not printed, and
+neither the reading's age nor a "stale" marker is shown. Staleness surfaces
+only as the terracotta warning line. Settings still spells out the full
+`QuotaConfidence.displayLabel`. No estimate fallback: with no source
+reporting, the popover shows an error instead of a number; a real-but-old
+reading keeps the last numbers with a terracotta staleness warning.
 "Clear Quota Cache" deletes the statusline cache only: the whole per-session
 directory plus the legacy single file. `~/.claude.json` is Claude Code's, not
 ours, so the bars fall back to the cached-state numbers rather than going
@@ -1231,10 +1296,10 @@ statusline cache on its own" above).
 ### Settings
 
 Panes: General (launch at login), Display, Refresh (poll interval), Quota source
-(the statusline hook), About. Every preference is written through the moment it
-changes (there is no Apply button) and read back on the next launch from
-`UserDefaults` under a `de.bitgrip.claude-stats.` key. `AppModel` takes the
-defaults object as an init parameter, so a test exercises persistence in its own
+(the optional `cswap` toggle and binary path, then the statusline hook), About.
+Every preference is written through the moment it changes (there is no Apply
+button) and read back on the next launch from `UserDefaults` under a
+`de.bitgrip.claude-stats.` key. `AppModel` takes the defaults object as an init parameter, so a test exercises persistence in its own
 suite rather than in whatever domain the process happens to have.
 
 - **Default range, in the Display pane** (`AppModel.defaultDisplayRange`, a

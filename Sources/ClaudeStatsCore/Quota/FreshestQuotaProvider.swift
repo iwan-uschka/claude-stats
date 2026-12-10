@@ -2,7 +2,22 @@ import Foundation
 
 /// Serves the statusline hook's reading, falling back to Claude Code's own
 /// cached blob whenever the hook has nothing to say — so neither source being
-/// unavailable can take the bars down.
+/// unavailable can take the bars down. When the third-party switcher `cswap`
+/// is installed and enabled, its reading goes first, ahead of both.
+///
+/// ## `cswap` first, when there is one
+///
+/// ``CswapQuotaProvider`` is the only source that knows whose numbers it
+/// reports: `cswap` fetches each account's usage with that account's own
+/// token, where the two passive sources below can show the previous login's
+/// numbers for a while after a switch. So a `cswap` reading wins outright,
+/// with the same backfill a hook reading gets (see below), except that the
+/// backfill is skipped when the reading's account is not the one the state
+/// file names, since the backup's scoped rows and credits would then be
+/// somebody else's. Any `cswap` failure, including "not installed" and
+/// "turned off", falls through to the hook-then-backup ladder unchanged, and
+/// without `cswap` (`cswap: nil`, the default) this type behaves exactly as it
+/// did before the source existed.
 ///
 /// ## Primary and backup, not a freshness race
 ///
@@ -50,13 +65,13 @@ import Foundation
 /// ## Failure handling
 ///
 /// The primary failing is invisible — that is the entire point. An error only
-/// reaches the caller when *both* sources fail, and then the most actionable
-/// one wins:
+/// reaches the caller when *every* source fails (`cswap` included, when one
+/// is wired up), and then the most actionable one wins:
 ///
-/// 1. A stale reading beats none, so if either source has a real-but-old
+/// 1. A stale reading beats none, so if any source has a real-but-old
 ///    capture, that surfaces as
 ///    ``ClaudeStatsError/staleQuotaSource(snapshot:age:)`` carrying the
-///    **freshest** of the two ages, along with that same source's own
+///    **freshest** of the ages, along with that same source's own
 ///    snapshot. `AppModel` renders that as a warning next to the last numbers,
 ///    not as a red error.
 /// 2. Otherwise a parse failure wins over an absence:
@@ -65,7 +80,7 @@ import Foundation
 /// 3. Otherwise ``ClaudeStatsError/noQuotaSourceAvailable``.
 ///
 /// That ordering is untouched by the priority flip: it ranks *errors*, and only
-/// runs once neither source produced a reading to rank them against.
+/// runs once no source produced a reading to rank them against.
 ///
 /// ## Accounts
 ///
@@ -86,9 +101,12 @@ import Foundation
 /// ``ClaudeStatsError/noQuotaSourceAvailable`` still stands, because then
 /// "Claude Code has never cached a reading on this Mac" is the accurate advice.
 ///
-/// No third-party account switcher is consulted anywhere in this path — see
-/// ``ActiveAccountReader``.
+/// The optional `cswap` reading is the one exception to "the state file
+/// decides": it names its own account, and ``CswapQuotaProvider`` takes the
+/// state file's account for it only when the two describe the same login.
+/// ``currentAccount()`` still answers from the state file alone.
 public struct FreshestQuotaProvider: QuotaProviding {
+    private let cswap: (any QuotaProviding)?
     private let statusline: any QuotaProviding
     private let cachedState: any QuotaProviding
     private let activeAccount: any ActiveAccountProviding
@@ -98,12 +116,17 @@ public struct FreshestQuotaProvider: QuotaProviding {
     /// can share the one ``ActiveAccountProviding`` instance: two readers would
     /// mean two fingerprint caches and two parses of the same 145 KB file per
     /// change.
+    ///
+    /// `cswap` is `nil` unless the caller wires one up; the app passes a
+    /// ``CswapQuotaProvider`` built on the same `activeAccount`.
     public init(
+        cswap: (any QuotaProviding)? = nil,
         statusline: (any QuotaProviding)? = nil,
         cachedState: any QuotaProviding = CachedUtilizationReader(),
         activeAccount: any ActiveAccountProviding = ActiveAccountReader(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.cswap = cswap
         self.statusline = statusline ?? StatuslineCacheReader(activeAccount: activeAccount)
         self.cachedState = cachedState
         self.activeAccount = activeAccount
@@ -111,6 +134,18 @@ public struct FreshestQuotaProvider: QuotaProviding {
     }
 
     public func currentSnapshot() async throws -> QuotaSnapshot {
+        // `cswap` first, when wired up. Its failure is kept only to rank it
+        // against the others' if every source fails.
+        var cswapError: Error?
+        if let cswap {
+            switch await outcome(of: cswap) {
+            case .success(let live):
+                return await backfilled(live)
+            case .failure(let error):
+                cswapError = error
+            }
+        }
+
         // `cachedState` is read only when it is actually needed. On the common
         // path — hook installed, fired recently, carrying its own `utilization`
         // — that is never, and this poll touches one file instead of two.
@@ -124,7 +159,7 @@ public struct FreshestQuotaProvider: QuotaProviding {
                 // `spend` natively, so there is nothing to graft onto it.
                 return cached
             case .failure(let cachedError):
-                var error = Self.combined(hookError, cachedError)
+                var error = Self.combined([cswapError, hookError, cachedError].compactMap { $0 })
                 // Best effort, same rationale as ``backfilled(_:)``: a stale
                 // reading missing its scoped rows or credits can still take
                 // `cachedState`'s, which carry no freshness gate of their own.
@@ -132,6 +167,7 @@ public struct FreshestQuotaProvider: QuotaProviding {
                 // stale `cachedState` reading always does), in which case this
                 // is skipped entirely.
                 if case .staleQuotaSource(var snapshot, let age) = error,
+                    backfillBelongs(to: snapshot),
                     snapshot.scopedWeekly.isEmpty
                         || (snapshot.usageCredits == nil && snapshot.usageCreditsDisabledReason == nil) {
                     if snapshot.scopedWeekly.isEmpty {
@@ -194,8 +230,9 @@ public struct FreshestQuotaProvider: QuotaProviding {
     /// Both fetches bypass `cachedState`'s staleness gate on purpose, and both
     /// are `try?`: a backup that can't answer leaves the row out, it never
     /// fails the poll. Nothing the hook already supplied is touched.
-    private func backfilled(_ hook: QuotaSnapshot) async -> QuotaSnapshot {
-        var snapshot = hook
+    private func backfilled(_ reading: QuotaSnapshot) async -> QuotaSnapshot {
+        var snapshot = reading
+        guard backfillBelongs(to: snapshot) else { return snapshot }
         if snapshot.scopedWeekly.isEmpty {
             snapshot.scopedWeekly = (try? await cachedState.currentScopedWeekly()) ?? []
         }
@@ -207,6 +244,20 @@ public struct FreshestQuotaProvider: QuotaProviding {
             snapshot.apply(fetched)
         }
         return snapshot
+    }
+
+    /// Whether `cachedState`'s scoped rows and credits describe the account
+    /// `snapshot` is for.
+    ///
+    /// Always `true` for the two passive sources, which describe the state
+    /// file's login by construction (and `cachedState` checks its own blob
+    /// against that login). A `cswap` reading names its own account, and when
+    /// ``CswapQuotaProvider`` could not match it to the state file's, the
+    /// backup's rows belong to a different login, or to one nobody can name.
+    private func backfillBelongs(to snapshot: QuotaSnapshot) -> Bool {
+        guard snapshot.confidence == .cswap else { return true }
+        guard let account = snapshot.account else { return false }
+        return account.uuid == activeAccount.readActiveAccount().account?.uuid
     }
 
     /// The logged-in account, from the same ``ActiveAccountProviding`` instance
@@ -243,10 +294,11 @@ public struct FreshestQuotaProvider: QuotaProviding {
         }
     }
 
-    /// Picks the single error to surface when neither source produced a
+    /// Picks the single error to surface when no source produced a
     /// reading — see the type's "Failure handling" note for the ordering.
-    private static func combined(_ first: Error, _ second: Error) -> ClaudeStatsError {
-        let errors = [first, second].compactMap { $0 as? ClaudeStatsError }
+    /// Among equals, the earlier source in `errors` wins.
+    private static func combined(_ all: [Error]) -> ClaudeStatsError {
+        let errors = all.compactMap { $0 as? ClaudeStatsError }
 
         // Pair, not two parallel lists: the winning age has to travel with its
         // own snapshot, or the caller would render one source's numbers under
