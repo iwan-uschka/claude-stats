@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Changed
-- With cswap installed, the popover shows every cswap account, in two columns once two accounts have a reading, and the default login is marked.
+- With cswap installed, the popover shows every cswap account, in two columns once a second account gets a block, and marks the default login.
 
 ## [0.9.19] - 2026-12-10
 

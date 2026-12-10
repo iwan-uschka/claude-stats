@@ -216,9 +216,15 @@ enum CswapAccountParser {
         let exponent = fractionDigits(ofCurrency: currency)
         let factor = pow(10, Double(exponent))
         let percent = QuotaJSON.double(spend["percent"]) ?? used / limit * 100
+        // `Int(Double)` traps outside `Int`'s range, and the JSON only rules out
+        // NaN and infinity. An amount that large is malformed, so the row goes.
+        let maxMinor = Double(Int.max / 2)
+        let usedMinor = (used * factor).rounded()
+        let limitMinor = (limit * factor).rounded()
+        guard usedMinor < maxMinor, limitMinor < maxMinor else { return nil }
         return UsageCredits(
-            used: MoneyAmount(amountMinor: Int((used * factor).rounded()), currency: currency, exponent: exponent),
-            limit: MoneyAmount(amountMinor: Int((limit * factor).rounded()), currency: currency, exponent: exponent),
+            used: MoneyAmount(amountMinor: Int(usedMinor), currency: currency, exponent: exponent),
+            limit: MoneyAmount(amountMinor: Int(limitMinor), currency: currency, exponent: exponent),
             percentUsed: percent,
             severity: nonBlank(spend["severity"]),
             limitReached: used >= limit

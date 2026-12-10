@@ -28,8 +28,23 @@ final class AppModelTests: XCTestCase {
         private var holdNextAccountRead = false
         private var heldAccountRead: CheckedContinuation<Void, Never>?
 
+        /// What `currentCswapAccounts()` answers.
+        var accounts: CswapAccountsReading = .unavailable
+        /// Every `currentCswapAccounts()` read, so a test can tell whether a
+        /// poll asked for the accounts at all.
+        var accountsReadCount = 0
+
         func setResult(_ result: Result<QuotaSnapshot, Error>) {
             self.result = result
+        }
+
+        func setAccounts(_ accounts: CswapAccountsReading) {
+            self.accounts = accounts
+        }
+
+        func currentCswapAccounts() async -> CswapAccountsReading {
+            accountsReadCount += 1
+            return accounts
         }
 
         func setAccount(_ account: QuotaAccount?) {
@@ -957,6 +972,31 @@ final class AppModelTests: XCTestCase {
         XCTAssertNotNil(model.quotaCacheClearedNotice)
     }
 
+    // breaks-if: the early return after performQuotaCacheClear is removed
+    // from runQuotaPoll, so the switching poll publishes a cswap reading taken
+    // before the cache it describes was cleared.
+    func testTheSwitchingPollDoesNotReadTheAccounts() async {
+        let provider = await makeSwitchingProvider(account: Self.exampleOrg)
+        await provider.setAccounts(MockQuotaProvider.sampleTwoAccounts(now: Date()))
+        let model = makeModel(quota: provider)
+        await model.refresh(force: true)?.value
+        let readsBeforeSwitch = await provider.accountsReadCount
+        XCTAssertEqual(readsBeforeSwitch, 1)
+        let accountsBeforeSwitch = model.cswapAccounts
+
+        await provider.setAccount(Self.otherOrg)
+        await provider.setAccounts(.unavailable)
+        await model.refresh(force: true)?.value
+
+        // Checked before the retry ladder's first rung, which lands after 2 s.
+        let readsAfterSwitch = await provider.accountsReadCount
+        XCTAssertEqual(readsAfterSwitch, readsBeforeSwitch)
+        XCTAssertEqual(model.cswapAccounts, accountsBeforeSwitch)
+        XCTAssertEqual(
+            model.quotaCacheClearedNotice,
+            AppModel.QuotaCacheClear.accountSwitchNotice(for: Self.otherOrg))
+    }
+
     /// The automatic notice names what happened; the manual text would claim
     /// the user pressed a button they didn't.
     func testAccountSwitchNoticeIsWordedDifferentlyFromTheManualOne() {
@@ -1455,5 +1495,15 @@ final class AppModelTests: XCTestCase {
             try XCTUnwrap(active.email).hasSuffix("@example.com"),
             "\(active.displayName) is not a reserved example address"
         )
+
+        // The other cswap accounts' block titles are in the picture too.
+        let entries = model.cswapAccounts.entries
+        XCTAssertGreaterThan(entries.count, 1, "the showcase lists a second account")
+        for entry in entries {
+            XCTAssertTrue(
+                entry.name.hasSuffix("@example.com") || entry.name == active.displayName,
+                "\(entry.name) is not a reserved example identity"
+            )
+        }
     }
 }

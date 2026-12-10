@@ -102,6 +102,16 @@ final class AppModelAccountsTests: XCTestCase {
         XCTAssertEqual(model.accountsLayout.dimmedLines.count, 2)
     }
 
+    /// Polls `condition` for up to 2 s, then fails, so a poll that never
+    /// reaches the held read fails the test instead of hanging the suite.
+    private func waitUntil(_ message: String, _ condition: () async -> Bool) async throws {
+        for _ in 0..<400 {
+            if await condition() { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        _ = try XCTUnwrap(nil as Void?, message)
+    }
+
     /// Answers the accounts read only once released, so a test can cancel the
     /// poll while it is suspended there.
     private actor HeldAccountsProvider: QuotaProviding {
@@ -133,12 +143,54 @@ final class AppModelAccountsTests: XCTestCase {
         let model = try makeModel(provider)
 
         let poll = try XCTUnwrap(model.refresh(force: true))
-        while await !provider.isHolding { try await Task.sleep(nanoseconds: 5_000_000) }
+        try await waitUntil("the poll never reached the held read") { await provider.isHolding }
         poll.cancel()
         await provider.release()
         await poll.value
 
         XCTAssertEqual(model.cswapAccounts, .unavailable)
+    }
+
+    /// Answers the snapshot read only once released, and counts the accounts
+    /// reads, so a test can cancel the poll during the snapshot read.
+    private actor HeldSnapshotProvider: QuotaProviding {
+        private var held: CheckedContinuation<Void, Never>?
+        private(set) var isHolding = false
+        private(set) var accountsReads = 0
+
+        func currentSnapshot() async throws -> QuotaSnapshot {
+            isHolding = true
+            await withCheckedContinuation { held = $0 }
+            return MockQuotaProvider.sampleSnapshot()
+        }
+
+        nonisolated func clearCache() throws {}
+
+        func currentCswapAccounts() async -> CswapAccountsReading {
+            accountsReads += 1
+            return .unavailable
+        }
+
+        func release() {
+            held?.resume()
+            held = nil
+        }
+    }
+
+    // breaks-if: a poll cancelled during the snapshot read still asks for the
+    // accounts, so a superseded poll can start a `cswap` run it then drops.
+    func testAPollCancelledDuringTheSnapshotReadSkipsTheAccountsRead() async throws {
+        let provider = HeldSnapshotProvider()
+        let model = try makeModel(provider)
+
+        let poll = try XCTUnwrap(model.refresh(force: true))
+        try await waitUntil("the poll never reached the held read") { await provider.isHolding }
+        poll.cancel()
+        await provider.release()
+        await poll.value
+
+        let reads = await provider.accountsReads
+        XCTAssertEqual(reads, 0)
     }
 
     // MARK: - Popover size
@@ -180,6 +232,9 @@ final class AppModelAccountsTests: XCTestCase {
 
         provider.accounts = MockQuotaProvider.sampleTwoAccounts(now: now)
         await model.refresh(force: true)?.value
+        // SwiftUI applies a published change on a later run loop pass. Suspend
+        // so the main run loop turns once before the size is read.
+        try await Task.sleep(nanoseconds: 50_000_000)
         hosting.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(hosting.fittingSize.width, PopoverMetrics.twoColumnPopoverWidth, accuracy: 0.5)

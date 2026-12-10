@@ -26,10 +26,17 @@ public struct AccountsLayout: Sendable, Equatable {
     public init(_ reading: CswapAccountsReading) {
         var blocks: [Block] = []
         var dimmed: [CswapAccountEntry] = []
-        if reading.defaultEntry == nil { blocks.append(.defaultAccount) }
+        var placedDefault = reading.defaultEntry == nil
+        if placedDefault { blocks.append(.defaultAccount) }
         for entry in reading.entries {
             if entry.isDefault {
-                blocks.append(.defaultAccount)
+                // Only the first default entry places the block, the same one
+                // `defaultEntry` picks. A repeated default flag adds no second
+                // block and no dimmed line.
+                if !placedDefault {
+                    blocks.append(.defaultAccount)
+                    placedDefault = true
+                }
             } else if entry.isFullBlock {
                 blocks.append(.account(entry))
             } else {

@@ -91,9 +91,12 @@ import Foundation
 /// the mislabel guard never sees it: that guard lives inside
 /// ``StatuslineCacheReader`` and only filters statusline cache files.
 public struct CswapQuotaProvider: QuotaProviding {
-    /// Long enough for a `cswap` cache miss, which goes to the network
-    /// (a cache hit takes about 0.25 s), short enough that a hung process
-    /// cannot hold a poll for long. The wait never blocks the main actor.
+    /// Sized for a `cswap` cache miss on one account, which goes to the
+    /// network (a cache hit takes about 0.25 s), and short enough that a hung
+    /// process cannot hold a poll for long. The wait never blocks the main
+    /// actor. `cswap list` fetches every account, so several accounts on a
+    /// cold cache can exceed it. The poll then falls back to the passive
+    /// sources. Nobody has measured this against a real multi-account setup.
     public static let defaultTimeout: TimeInterval = 8
 
     /// The arguments every run uses.
@@ -202,8 +205,12 @@ public struct CswapQuotaProvider: QuotaProviding {
         return try result.get()
     }
 
-    /// Nothing to clear: the only cache is `cswap`'s own, and it isn't ours.
-    public func clearCache() throws {}
+    /// Drops the kept run, so the next call starts `cswap` again. A manual
+    /// clear or an account switch then never reads output from before it.
+    /// `cswap`'s own cache isn't ours, so it stays.
+    public func clearCache() throws {
+        lastRun.forget()
+    }
 
     // MARK: - Parsing
 
@@ -385,6 +392,12 @@ public struct CswapQuotaProvider: QuotaProviding {
             lock.lock()
             defer { lock.unlock() }
             kept = (binary, at, result)
+        }
+
+        func forget() {
+            lock.lock()
+            defer { lock.unlock() }
+            kept = nil
         }
     }
 }

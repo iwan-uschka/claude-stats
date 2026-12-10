@@ -615,6 +615,23 @@ final class FreshestQuotaProviderTests: XCTestCase {
         XCTAssertEqual(cachedState.box.clearCacheCallCount, 0)
     }
 
+    /// The `cswap` source's kept run goes too, so the re-poll after a clear
+    /// starts `cswap` again.
+    // breaks-if: FreshestQuotaProvider.clearCache() skips the cswap source.
+    func testClearCacheAlsoReachesTheCswapSource() throws {
+        let cswap = StubProvider(.failure(.noQuotaSourceAvailable))
+        let statusline = StubProvider(.failure(.noQuotaSourceAvailable))
+        let cachedState = StubProvider(.failure(.noQuotaSourceAvailable))
+        let provider = FreshestQuotaProvider(
+            cswap: cswap, statusline: statusline, cachedState: cachedState)
+
+        try provider.clearCache()
+
+        XCTAssertEqual(cswap.box.clearCacheCallCount, 1)
+        XCTAssertEqual(statusline.box.clearCacheCallCount, 1)
+        XCTAssertEqual(cachedState.box.clearCacheCallCount, 0)
+    }
+
     /// A failed delete has to reach the caller — `AppModel` shows it instead of
     /// a false "cleared" notice.
     func testClearCachePropagatesTheStatuslineReadersError() throws {

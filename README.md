@@ -34,7 +34,7 @@ Pre-built releases (macOS app bundle, zipped) are available on the
 - Hover either chart to read one day back: that block's table swaps its caption for the day's date and every number with it, so a spike gets a figure without a tooltip covering the plot — and hovering one block leaves the other alone
 - Local session-log parsing (`~/.claude/projects/*/*.jsonl`) — token counts and cost always available, no network or credentials needed
 - Live 5-hour/7-day quota percentage straight from Claude Code's own cached reading — no setup, no hook to install; the `statusLine` hook is optional and just makes it fresher — see [Quota source](#quota-source)
-- Account-aware: the quota section is titled with the Anthropic account Claude Code is logged in as (its login email, or the account's name/ID when no email is on file), and only that account's readings are shown — swapping the global login no longer mixes two accounts' numbers
+- Account-aware: the quota section is titled with the Anthropic account Claude Code is logged in as (its login email, or the account's name/ID when no email is on file). Without cswap only that account's readings are shown, so swapping the global login no longer mixes two accounts' numbers. With cswap, every account it manages gets its own block (see [Quota source](#quota-source))
 - Claude Code's own rate-limit promo notices, shown below the quota bars they apply to, with any link in them clickable
 - FSEvents-driven refresh of local stats — updates on write; the quota reading is also re-polled on a background timer at the configured cadence
 
@@ -66,10 +66,12 @@ every account's quota from `cswap list --json`. cswap fetches each account's
 usage with that account's own login, so the bars are right straight after a
 switch, when the two sources above can still show the previous account's
 numbers for a while. The popover shows one block per account, in two columns
-once two accounts have a reading. An account with no recent reading, a login
-that expired, or an API key shrinks to a single dimmed line. The account Claude
-Code is logged in to is marked `default`, and the menu bar glyph follows it.
-`cswap list` can renew an expired token of an account that is not the default. The app looks for `cswap` in `~/.local/bin`,
+once a second account gets a block. A non-default account with no recent
+reading, a login that expired, or an API key shrinks to a single dimmed line.
+The default account always keeps its full block. The account Claude Code is
+logged in to is marked `default`, and the menu bar glyph follows it. Running
+`cswap list` can renew an expired token of an account that is not the default,
+so the app's poll can do that too. The app looks for `cswap` in `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin` and uses it when found. **Settings →
 Quota source** has a toggle to turn it off and a field for a different path.
 Usage credits still come from Claude Code's cached reading.

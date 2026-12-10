@@ -562,6 +562,22 @@ final class DisplayFormatAccountLineTests: XCTestCase {
             "work · no reading since Dec 9")
     }
 
+    // breaks-if: the date ignores `locale` and formats with `.current` or a
+    // fixed en_US style, so a German user sees "Dec 8".
+    func testTheDateFollowsTheGivenLocale() {
+        // 2026-12-08T09:00:00Z
+        let date = Date(timeIntervalSince1970: 1_796_720_400)
+        let german = DisplayFormat.dimmedAccountLine(
+            name: "work", reason: .noRecentReading(lastReadingAt: date),
+            locale: Locale(identifier: "de_DE"), timeZone: zone)
+        // Only the day and the month name are pinned. The exact punctuation
+        // around them varies between CLDR versions.
+        XCTAssertTrue(german.hasPrefix("work · no reading since "), german)
+        XCTAssertTrue(german.contains("8."), german)
+        XCTAssertTrue(german.contains("Dez"), german)
+        XCTAssertFalse(german.contains("Dec"), german)
+    }
+
     func testReloginAndApiKeyLines() {
         XCTAssertEqual(line(.reloginRequired), "work · log in again")
         XCTAssertEqual(line(.apiKey), "work · API key, no subscription quota")

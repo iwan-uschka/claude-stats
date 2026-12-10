@@ -127,8 +127,9 @@ extension QuotaProviding {
 /// inactive account for the popover to list; that display is gone (see
 /// `AGENTS.md`, "The passive sources show only the active account"), and this
 /// yes/no is all that is left of it. Other accounts now come from `cswap`
-/// instead, through ``QuotaProviding/currentCswapAccounts()``. ``StatuslineCacheReader`` is the only real conformer; a
-/// statusline source that doesn't conform can't tell accounts apart, and
+/// instead, through ``QuotaProviding/currentCswapAccounts()``.
+/// ``StatuslineCacheReader`` is the only real conformer; a statusline source
+/// that doesn't conform can't tell accounts apart, and
 /// ``FreshestQuotaProvider`` treats it as having no other accounts.
 protocol OtherAccountReadingsReporting: Sendable {
     /// `true` when some account group other than the one the active reading

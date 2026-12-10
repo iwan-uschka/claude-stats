@@ -25,6 +25,8 @@ final class AccountsLayoutTests: XCTestCase {
         XCTAssertFalse(result.isTwoColumn)
     }
 
+    // breaks-if: the listed default entry gets an `.account` block beside the
+    // `.defaultAccount` one, so a single account is drawn twice in two columns.
     func testOneListedAccountThatIsTheDefaultStaysSingleColumn() {
         let result = layout([entry(1, default: true)])
         XCTAssertEqual(result.blocks, [.defaultAccount])
@@ -63,6 +65,15 @@ final class AccountsLayoutTests: XCTestCase {
         XCTAssertTrue(result.isTwoColumn)
     }
 
+    // breaks-if: every entry flagged default appends its own `.defaultAccount`
+    // block, so two active rows draw the default twice and force two columns.
+    func testARepeatedDefaultFlagPlacesOnlyOneDefaultBlock() {
+        let result = layout([entry(1, default: true), entry(2, default: true)])
+        XCTAssertEqual(result.blocks, [.defaultAccount])
+        XCTAssertEqual(result.dimmedLines, [])
+        XCTAssertFalse(result.isTwoColumn)
+    }
+
     func testDimmedAccountsAreLinesUnderTheBlocksInSlotOrder() {
         let dimmed1 = entry(2, .dimmed(.apiKey))
         let dimmed2 = entry(4, .dimmed(.reloginRequired))
@@ -74,10 +85,22 @@ final class AccountsLayoutTests: XCTestCase {
 
     /// A dimmed line is not a block: a default plus dimmed accounts is one
     /// column, with the lines under the bars.
+    // breaks-if: AccountsLayout.isTwoColumn counts dimmedLines, or the dimmed
+    // branch in AccountsLayout.init appends to blocks.
     func testDimmedLinesAloneDoNotMakeTwoColumns() {
         let result = layout([entry(1, default: true), entry(2, .dimmed(.apiKey)), entry(3, .dimmed(.apiKey))])
         XCTAssertFalse(result.isTwoColumn)
         XCTAssertEqual(result.dimmedLines.count, 2)
+    }
+
+    // breaks-if: the unlisted-default block is only added when cswap lists a
+    // full-block account, or dimmed entries count toward the column decision.
+    func testAnUnmanagedDefaultWithOnlyDimmedAccountsIsOneColumn() {
+        let dimmed = entry(1, .dimmed(.apiKey))
+        let result = layout([dimmed])
+        XCTAssertEqual(result.blocks, [.defaultAccount])
+        XCTAssertEqual(result.dimmedLines, [dimmed])
+        XCTAssertFalse(result.isTwoColumn)
     }
 
     func testANoReadingAccountCountsAsAFullBlock() {

@@ -106,9 +106,11 @@ final class AppModel: ObservableObject {
     /// Every account `cswap list --json` reported on the last poll, in cswap's
     /// slot order. Empty without cswap, when it is turned off, or when its
     /// last run failed: the popover then shows ``snapshot``'s account alone,
-    /// as it did before the other accounts were shown. Replaced on every poll
-    /// that ran, so a failed run takes the extra accounts off screen rather
-    /// than leaving frozen numbers on it.
+    /// as it did before the other accounts were shown. Replaced by every poll
+    /// that reads the accounts, so a failed run takes the extra accounts off
+    /// screen rather than leaving frozen numbers on it. A quota cache clear
+    /// and the account-switch hand-over leave it as it is; the clear's retry
+    /// ladder replaces it on its first poll.
     ///
     /// The default account's block is drawn from ``snapshot``, never from its
     /// entry here; the entry only names it and places it among the others.
@@ -502,10 +504,14 @@ final class AppModel: ObservableObject {
                 self.performQuotaCacheClear(.accountSwitch(account))
                 return
             }
-            // The per-branch guards below stay: `currentSnapshot()` is the
-            // longest await here, and a poll cancelled during it must not
-            // clobber `snapshot`/`quotaError` with a superseded result.
+            // `pollQuota(with:)` keeps a guard in each branch:
+            // `currentSnapshot()` is the longest await here, and a poll
+            // cancelled during it must not clobber `snapshot`/`quotaError`
+            // with a superseded result.
             await self.pollQuota(with: quotaProvider)
+            // A poll superseded during the snapshot read skips the accounts
+            // read too, so it can't start a `cswap` run whose result it drops.
+            guard !Task.isCancelled else { return }
             // After the snapshot lands, so the default account's bars don't
             // wait on it. The provider shares the `cswap` run between the two
             // calls, so this is not a second process.
@@ -568,7 +574,7 @@ final class AppModel: ObservableObject {
             guard !Task.isCancelled else { return }
             // Replaces the last snapshot rather than leaving it on screen:
             // once the source has genuinely failed (not just a throttled
-            // skip — this closure only runs when a poll was attempted),
+            // skip — this method only runs when a poll was attempted),
             // frozen old numbers with no visual change read as live. Any
             // pending "cache cleared" notice no longer applies either —
             // this is a real, different failure.

@@ -153,7 +153,8 @@ public struct MockQuotaProvider: QuotaProviding {
 
 extension MockQuotaProvider {
     /// A second account for previews and the README screenshots: placeholder
-    /// numbers, no credits, named like the sample account.
+    /// numbers, a cswap-sourced reading with part-spent usage credits, and the
+    /// sample organization under its own `work@example.com` email.
     public static func sampleOtherAccountSnapshot(now: Date = Date()) -> QuotaSnapshot {
         QuotaSnapshot(
             fiveHour: QuotaWindow(percentUsed: 14, resetsAt: now.addingTimeInterval(3 * 3600 + 5 * 60)),
@@ -180,10 +181,13 @@ extension MockQuotaProvider {
     /// The sample account as the default login plus one more cswap account, in
     /// slot order: what a two-account setup lists.
     public static func sampleTwoAccounts(now: Date = Date()) -> CswapAccountsReading {
-        CswapAccountsReading(entries: [
+        // The real parser stamps `account` on every entry's snapshot.
+        var defaultSnapshot = sampleShowcaseSnapshot(now: now)
+        defaultSnapshot.account = sampleAccount()
+        return CswapAccountsReading(entries: [
             CswapAccountEntry(
                 id: "0-me@example.com", number: 1, name: sampleAccount().displayName, isDefault: true,
-                state: .reading(sampleShowcaseSnapshot(now: now))),
+                state: .reading(defaultSnapshot)),
             CswapAccountEntry(
                 id: "1-work@example.com", number: 2, name: "work@example.com", isDefault: false,
                 state: .reading(sampleOtherAccountSnapshot(now: now))),

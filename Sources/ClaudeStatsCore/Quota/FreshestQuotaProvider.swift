@@ -279,16 +279,19 @@ public struct FreshestQuotaProvider: QuotaProviding {
         await cswap?.currentCswapAccounts() ?? .unavailable
     }
 
-    /// Clears the statusline cache only — the per-session directory plus the
-    /// legacy single file.
+    /// Clears the statusline cache, the per-session directory plus the legacy
+    /// single file, and the `cswap` source's kept run when one is wired up.
     ///
     /// Those files are this app's own; the other source is Claude Code's live
     /// state file, which is not ours to delete — see
     /// ``CachedUtilizationReader/clearCache()``. So this stays the escape hatch
     /// for a stuck statusline reading (and the cleanup `AppModel` runs after an
     /// account switch), and after it runs the bars fall back to the
-    /// cached-state numbers instead of going empty.
+    /// cached-state numbers instead of going empty. The `cswap` source is
+    /// cleared first, so the next poll runs `cswap` again even when the
+    /// statusline delete throws.
     public func clearCache() throws {
+        try cswap?.clearCache()
         try statusline.clearCache()
     }
 

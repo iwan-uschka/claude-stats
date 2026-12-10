@@ -1315,7 +1315,9 @@ reading keeps the last numbers with a terracotta staleness warning.
 "Clear Quota Cache" deletes the statusline cache only: the whole per-session
 directory plus the legacy single file. `~/.claude.json` is Claude Code's, not
 ours, so the bars fall back to the cached-state numbers rather than going
-empty. The same clear runs without the button when a poll sees Claude Code
+empty. It also drops the `cswap list` output kept for
+`CswapQuotaProvider.outputReuseWindow`, so the re-poll runs `cswap` again
+instead of reading output from before the clear. The same clear runs without the button when a poll sees Claude Code
 logged in as a different account (see "An account switch clears the
 statusline cache on its own" above).
 
@@ -1571,10 +1573,13 @@ image if dropped:
 
 - **Mock data.** One fixture, `AppModel.previewShowcase(now:)`, also driven by
   a `#Preview` in `PopoverView.swift`, so the canvas and the committed PNG
-  cannot drift. It composes the promo notice, the scoped weekly row and a
-  part-spent `MockQuotaProvider.sampleShowcaseSnapshot(now:)`; the glyph is
-  drawn from that *same* snapshot via `MenuBarGlyph.image(for:)`, so its bars
-  can never disagree with the popover's rows.
+  cannot drift. It composes the promo notice, the scoped weekly row, a
+  part-spent `MockQuotaProvider.sampleShowcaseSnapshot(now:)` and a second
+  cswap account (`MockQuotaProvider.sampleTwoAccounts(now:)`), so the README
+  shows the two-column layout. `AppModel.previewShowcaseSingleAccount(now:)`
+  is the same data without cswap, for tests of the single-column layout. The
+  glyph is drawn from that *same* snapshot via `MenuBarGlyph.image(for:)`, so
+  its bars can never disagree with the popover's rows.
 - **A pinned clock.** The PNGs are committed, so `renderDate` is a fixed
   `Date` fed to both the snapshot and `PopoverClock(now:)` (never resumed, so
   it never ticks). Without it every run rewrites the countdowns and dirties

@@ -55,7 +55,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     /// Redraw the glyph on every new quota reading, and re-fit the open
-    /// popover when its layout changes between one and two columns.
+    /// popover on any change to its accounts layout. That covers a switch
+    /// between one and two columns and height changes at the same column
+    /// count, such as a dimmed line or a third block appearing. A changed
+    /// reading inside a block also re-fits, which just sets the same size
+    /// again.
     private func observeModel() {
         model.$cswapAccounts
             .map { AccountsLayout($0) }
@@ -81,7 +85,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// Re-measures the popover after its content changed while it is open.
     ///
     /// A new account can turn the popover into two columns, which is twice as
-    /// wide, and a closed account can turn it back. `NSPopover` keeps its
+    /// wide, and a closed account can turn it back. A new block or dimmed line
+    /// changes its height at the same width. `NSPopover` keeps its
     /// anchor on the status item when `contentSize` changes, but only when it
     /// is handed the new size: the hosting controller's own report can lag the
     /// SwiftUI update by a run-loop turn, so the size is read after one.

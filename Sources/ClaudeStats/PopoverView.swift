@@ -275,12 +275,15 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(entries) { entry in
                     if case .dimmed(let reason) = entry.state {
-                        Text(DisplayFormat.dimmedAccountLine(name: entry.name, reason: reason))
+                        // `.help` carries the full line, since a long name can
+                        // truncate the reason off the end.
+                        let line = DisplayFormat.dimmedAccountLine(name: entry.name, reason: reason)
+                        Text(line)
                             .font(PopoverMetrics.captionFont)
                             .foregroundStyle(.secondary)
-                            .opacity(0.75)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .help(line)
                     }
                 }
             }
@@ -341,11 +344,11 @@ struct PopoverView: View {
 
     /// One of the two account-wide quota bars.
     ///
-    /// Used by *both* branches of ``quotaSection`` so a snapshot and an empty
-    /// state can't drift apart on which rows exist or what they're called. The
-    /// bar's promo notice is *not* rendered here — see ``promoNoticeLines``,
-    /// which collects them below the last row so a full-width line never splits
-    /// the column of bars.
+    /// Used by both branches of ``quotaSection`` and by ``accountBlock(_:)``,
+    /// so a reading and an empty state can't drift apart on which rows exist
+    /// or what they're called. The bar's promo notice is *not* rendered here —
+    /// see ``promoNoticeLines``, which collects them below the last row so a
+    /// full-width line never splits the column of bars.
     ///
     /// A `nil` `window` — no snapshot at all, or a snapshot on which no source
     /// reported this window — renders the row as no reading rather than 0%; see
@@ -699,12 +702,13 @@ struct PopoverView: View {
     /// The popover's actions, including "Clear Quota Cache".
     ///
     /// That button sits here rather than under the quota rows it acts on: the
-    /// quota blocks are each one account's own numbers (see `AGENTS.md`, "Only
-    /// the active account is shown"), so there is no natural place for a manual
-    /// action among them. It is deliberately not gated on
-    /// `snapshot == nil` — the whole point is to clear a value that looks live
-    /// but is wrong, every session's cache file agreeing on a bad number, so it
-    /// has to be reachable while a number is on screen.
+    /// quota blocks are each one account's own numbers (see `AGENTS.md`, "The
+    /// passive sources show only the active account" and "More than one
+    /// account"), so there is no natural place for a manual action among them.
+    /// It is deliberately not gated on `snapshot == nil` — the whole point is
+    /// to clear a value that looks live but is wrong, every session's cache
+    /// file agreeing on a bad number, so it has to be reachable while a number
+    /// is on screen.
     private var footer: some View {
         HStack(spacing: 6) {
             Button("Refresh") { model.refresh(force: true) }

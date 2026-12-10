@@ -8,12 +8,11 @@ final class CswapAccountsTests: XCTestCase {
 
     private final class StubRunner: CswapProcessRunning, @unchecked Sendable {
         private let lock = NSLock()
-        private var results: [Result<CswapProcessOutput, CswapProcessError>]
-        private var count = 0
+        private let result: Result<CswapProcessOutput, CswapProcessError>
         private(set) var calls: [(URL, [String], TimeInterval)] = []
 
         init(_ result: Result<CswapProcessOutput, CswapProcessError>) {
-            results = [result]
+            self.result = result
         }
 
         convenience init(json: String, exitStatus: Int32 = 0) {
@@ -24,7 +23,7 @@ final class CswapAccountsTests: XCTestCase {
 
         func run(executable: URL, arguments: [String], timeout: TimeInterval) async throws -> CswapProcessOutput {
             lock.withLock { calls.append((executable, arguments, timeout)) }
-            return try results[0].get()
+            return try result.get()
         }
     }
 
@@ -129,6 +128,29 @@ final class CswapAccountsTests: XCTestCase {
         XCTAssertEqual(
             result.map(\.name),
             ["a@example.com", "b@example.com", "c@example.com", "x@example.com", "y@example.com"])
+    }
+
+    // breaks-if: the `value == value.rounded()` or `abs(value) < 1_000_000`
+    // guard on the slot number is removed, or equal slots lose listed order.
+    func testSlotNumbersOutsideTheWholeNumberRangeCountAsUnnumbered() async {
+        func numbered(_ raw: String, _ email: String) -> String {
+            row(number: 1, email: email).replacingOccurrences(of: #""number": 1"#, with: #""number": \#(raw)"#)
+        }
+        let result = await entries([
+            numbered("1.5", "half@example.com"),
+            numbered("1000000", "million@example.com"),
+            numbered("999999", "max@example.com"),
+            numbered("-1", "negative@example.com"),
+            numbered("2", "first-two@example.com"),
+            numbered("2", "second-two@example.com"),
+        ])
+        XCTAssertEqual(result.map(\.number), [-1, 2, 2, 999_999, nil, nil])
+        XCTAssertEqual(
+            result.map(\.name),
+            [
+                "negative@example.com", "first-two@example.com", "second-two@example.com",
+                "max@example.com", "half@example.com", "million@example.com",
+            ])
     }
 
     func testTheActiveRowIsTheDefaultAndADisabledRowIsShownLikeAnyOther() async throws {
@@ -301,6 +323,8 @@ final class CswapAccountsTests: XCTestCase {
         XCTAssertEqual(result.map(\.name), ["ok@example.com"])
     }
 
+    // breaks-if: a row field read with a force-cast or a throwing decode makes one
+    // wrong-typed field drop or crash the row instead of falling back to defaults.
     func testRowFieldsOfTheWrongTypeDoNotThrow() async {
         let json = """
         {"schemaVersion": 1, "accounts": [
@@ -358,6 +382,17 @@ final class CswapAccountsTests: XCTestCase {
         }
     }
 
+    // breaks-if: the range guard in spendCredits is removed, so `Int(Double)`
+    // traps on an amount outside `Int`'s range and crashes the app.
+    func testAnAmountTooLargeForIntGivesNoCreditsInsteadOfCrashing() throws {
+        XCTAssertNil(CswapAccountParser.spendCredits(["used": 1, "limit": 1e300, "currency": "EUR"]))
+        XCTAssertNil(CswapAccountParser.spendCredits(["used": 1e300, "limit": 1e301, "currency": "EUR"]))
+        // Below the bound, a large amount still converts.
+        let credits = try XCTUnwrap(CswapAccountParser.spendCredits(
+            ["used": 1, "limit": 1e15, "currency": "EUR"]))
+        XCTAssertEqual(credits.limit.amountMinor, 100_000_000_000_000_000)
+    }
+
     // MARK: - The run behind it
 
     func testAskedForTheListWithOneRun() async {
@@ -401,6 +436,59 @@ final class CswapAccountsTests: XCTestCase {
         _ = await p.currentCswapAccounts()
 
         XCTAssertEqual(runner.runCount, 2)
+    }
+
+    // breaks-if: clearCache() leaves the kept run in place, so a manual
+    // clear or an account switch inside the reuse window reads old output.
+    func testClearingTheCacheDropsTheKeptRun() async throws {
+        let runner = StubRunner(json: list([row(active: true)]))
+        let p = provider(runner)
+        _ = await p.currentCswapAccounts()
+
+        try p.clearCache()
+        _ = await p.currentCswapAccounts()
+        XCTAssertEqual(runner.runCount, 2, "the clear forces a new run")
+
+        // Clearing twice in a row is harmless.
+        try p.clearCache()
+        try p.clearCache()
+        _ = await p.currentCswapAccounts()
+        XCTAssertEqual(runner.runCount, 3)
+    }
+
+    /// Throws `CancellationError` on its first run, the way a cancelled poll
+    /// ends inside the runner, and answers `json` after that.
+    private final class CancelledOnceRunner: CswapProcessRunning, @unchecked Sendable {
+        private let lock = NSLock()
+        private let json: String
+        private var count = 0
+        init(json: String) { self.json = json }
+        var runCount: Int { lock.withLock { count } }
+
+        func run(executable: URL, arguments: [String], timeout: TimeInterval) async throws -> CswapProcessOutput {
+            let first = lock.withLock { () -> Bool in
+                count += 1
+                return count == 1
+            }
+            if first { throw CancellationError() }
+            return CswapProcessOutput(exitStatus: 0, standardOutput: Data(json.utf8))
+        }
+    }
+
+    // breaks-if: runList keeps a CancellationError in the memo, so the poll after a
+    // cancelled one is answered from the cancelled run instead of starting cswap.
+    func testACancelledRunIsNotKept() async {
+        let runner = CancelledOnceRunner(json: list([row(active: true)]))
+        let p = CswapQuotaProvider(
+            settings: { CswapSettings() }, runner: runner,
+            locate: { _ in self.binary }, now: { self.now })
+
+        let cancelled = await p.currentCswapAccounts()
+        XCTAssertEqual(cancelled, .unavailable)
+
+        let next = await p.currentCswapAccounts()
+        XCTAssertEqual(runner.runCount, 2, "the cancelled run was not reused")
+        XCTAssertEqual(next.entries.count, 1)
     }
 
     private final class LockedURL: @unchecked Sendable {
@@ -493,10 +581,5 @@ final class CswapAccountsTests: XCTestCase {
             statusline: StubQuotaProvider(reading: reading), cachedState: StubQuotaProvider(reading: reading))
         let none = await without.currentCswapAccounts()
         XCTAssertEqual(none, .unavailable)
-    }
-
-    func testTheDefaultImplementationHasNoAccounts() async {
-        let reading = await MockQuotaProvider().currentCswapAccounts()
-        XCTAssertEqual(reading, .unavailable)
     }
 }

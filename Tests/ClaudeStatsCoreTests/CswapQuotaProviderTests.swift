@@ -116,8 +116,8 @@ final class CswapQuotaProviderTests: XCTestCase {
 
     /// An additive change to cswap's schema must not change the read: unknown
     /// keys at the usage, window and scoped-row level yield the same snapshot
-    /// as the plain fixture. (The root and `active` levels already carry
-    /// unknown keys in every fixture.)
+    /// as the plain fixture. (The root and the account-row levels already
+    /// carry unknown keys in every fixture.)
     func testUnknownFieldsAreIgnored() async throws {
         let fiveHour = #"{"pct": 23.0, "resetsAt": "2026-12-10T15:40:00.258392+00:00", "newKey": [1, 2], "nested": {"a": null}}"#
         let scoped = #"[{"pct": 0.0, "resetsAt": "2026-12-11T23:00:00+00:00", "name": "Fable", "newKey": "x"}]"#
@@ -388,6 +388,26 @@ final class CswapQuotaProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.account?.email, "a@example.com")
     }
 
+    // breaks-if: the compactMap over QuotaJSON.object is replaced by a force
+    // cast, so a malformed row ahead of the active one crashes or hides it.
+    func testMalformedRowsBeforeTheActiveOneAreSkipped() async throws {
+        let json = payload().replacingOccurrences(of: #""accounts": ["#, with: #""accounts": [1, null, "x", "#)
+        let snapshot = try await provider(StubRunner(json: json)).currentSnapshot()
+
+        XCTAssertEqual(snapshot.fiveHour?.percentUsed, 23)
+        XCTAssertEqual(snapshot.account?.email, "a@example.com")
+    }
+
+    // breaks-if: the active row is taken with `last(where:)`, so output that
+    // marks two rows active shows the later one.
+    func testTheFirstOfTwoActiveRowsWins() async throws {
+        let second = #", {"number": 2, "active": true, "email": "second@example.com", "managed": true, "usage": {"fiveHour": {"pct": 99.0}}, "usageFetchedAt": "2026-12-10T12:58:28Z"}"#
+        let snapshot = try await provider(StubRunner(json: payload(otherRows: second))).currentSnapshot()
+
+        XCTAssertEqual(snapshot.fiveHour?.percentUsed, 23)
+        XCTAssertEqual(snapshot.account?.email, "a@example.com")
+    }
+
     // breaks-if: the `managed == true` guard is dropped, so a usage object
     // beside an unmanaged login would be served.
     func testUnmanagedActiveAccountIsNoSource() async {
@@ -493,7 +513,7 @@ final class CswapQuotaProviderTests: XCTestCase {
         XCTAssertNil(CswapQuotaProvider.account(["organizationName": "Only A Name"], stateAccount: nil))
     }
 
-    func testClearCacheDoesNothingAndDoesNotThrow() throws {
+    func testClearCacheDoesNotThrow() throws {
         try provider(StubRunner(json: payload())).clearCache()
     }
 }
