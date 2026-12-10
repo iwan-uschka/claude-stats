@@ -98,7 +98,21 @@ This produces `ClaudeStats.app` in the project root — a release binary assembl
 bash make_release.sh 0.1.0
 ```
 
-Stamps `CHANGELOG.md`, builds the app, zips it as `ClaudeStats-vX.Y.Z.zip` with a SHA-256 checksum, and prints the `gh release create` command to run. Unlike `make_app.sh`, it stops with an error if the `Claude Stats Signing` certificate is missing instead of signing ad hoc.
+It checks first that it can sign (the public key in `Resources/SparklePublicKey.txt`, the `Claude Stats Signing` certificate, Sparkle's `sign_update`) and that the version is above the newest item in `appcast.xml`, and stops with an error before changing anything if not. Unlike `make_app.sh`, it never signs ad hoc. Then it stamps `CHANGELOG.md`, commits `Release X.Y.Z`, tags `vX.Y.Z`, builds the app, zips it as `ClaudeStats-vX.Y.Z.zip` with a SHA-256 checksum, signs the zip with Sparkle's EdDSA key, checks the signature against the committed public key, and writes `build/ClaudeStats-vX.Y.Z-appcast-item.xml`. A failure after the commit removes the commit and tag and restores `CHANGELOG.md`. It prints `git push`, the `gh release create` command and the appcast step.
+
+Once the GitHub release serves the zip, add it to the feed Sparkle reads:
+
+```bash
+bash scripts/appcast_add.sh v0.1.0
+```
+
+This puts the item first in `appcast.xml` on `main`, refuses a wrong branch, a malformed feed or a build number that is not higher than the newest item, and prints the `git commit` and `git push` to run. Installed copies see the release once that commit is pushed. Running it again with the same item changes nothing.
+
+### One-time setup for the maintainer
+
+1. Create the signing key once. `generate_keys` (in `.build/artifacts/sparkle/Sparkle/bin/` after `swift package resolve`) stores the private key in the login keychain and prints the public key. Commit the public key as `Resources/SparklePublicKey.txt`, and keep a backup of the private key (`generate_keys -x`) in a password manager. A lost key means every user installs the next release by hand once.
+2. Make the self-signed `Claude Stats Signing` code-signing certificate in the login keychain.
+3. Cut the first Sparkle release with `make_release.sh`, publish it, run `appcast_add.sh`, and push the appcast commit. Then install an older Sparkle build signed with the same identity on a second Mac or account and confirm it finds, downloads and installs the new release without a Gatekeeper prompt.
 
 ## Development
 
