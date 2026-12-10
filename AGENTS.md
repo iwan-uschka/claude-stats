@@ -394,6 +394,12 @@ Two independent tiers, deliberately decoupled:
          backup source until its next render writes a stamped file. Session files unwritten
          for 7 days are deleted as the reader passes over them; the legacy file
          is not, since it may be that machine's only reading.
+       - **Leftover temp files are deleted on every poll.** The script writes
+         through `mktemp` + `mv`, and a run stopped in between leaves
+         `<name>.json.XXXXXX` behind. `FreshestQuotaProvider` removes those
+         older than an hour before it asks any source, because with `cswap`
+         serving the statusline cache is never read. This lives in the app, not
+         the script, so it needs no reinstall of the hook.
        - **Each file's parse is cached, keyed by path, behind a `stat`.** Every
          poll lists the directory and walks every file, so per-file cost is what
          scales, and on a Mac running endpoint-security tools `open` costs
