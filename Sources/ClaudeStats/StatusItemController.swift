@@ -54,8 +54,24 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
-    /// Redraw the glyph on every new quota reading.
+    /// Redraw the glyph on every new quota reading, and re-fit the open
+    /// popover on any change to its accounts layout. That covers a switch
+    /// between one and two columns and height changes at the same column
+    /// count, such as a dimmed line or a third block appearing. A changed
+    /// reading inside a block also re-fits, which just sets the same size
+    /// again.
     private func observeModel() {
+        model.$cswapAccounts
+            .map { AccountsLayout($0) }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refitShownPopover()
+                }
+            }
+            .store(in: &cancellables)
+
         model.$snapshot
             .removeDuplicates()
             .sink { [weak self] snapshot in
@@ -64,6 +80,29 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    /// Re-measures the popover after its content changed while it is open.
+    ///
+    /// A new account can turn the popover into two columns, which is twice as
+    /// wide, and a closed account can turn it back. A new block or dimmed line
+    /// changes its height at the same width. `NSPopover` keeps its
+    /// anchor on the status item when `contentSize` changes, but only when it
+    /// is handed the new size: the hosting controller's own report can lag the
+    /// SwiftUI update by a run-loop turn, so the size is read after one.
+    private func refitShownPopover() {
+        guard popover.isShown else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.fitPopoverToContent()
+        }
+    }
+
+    /// Hands `NSPopover` the SwiftUI layout's real size. Forces the layout
+    /// first, so a size read right after a model change is the new one.
+    private func fitPopoverToContent() {
+        guard let hostingView = popover.contentViewController?.view else { return }
+        hostingView.layoutSubtreeIfNeeded()
+        popover.contentSize = hostingView.fittingSize
     }
 
     private func updateGlyph(for snapshot: QuotaSnapshot?) {
@@ -125,10 +164,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             // wherever the wrong size put it (observed: overlapping the menu
             // bar). Forcing layout and handing NSPopover the real size first
             // makes the anchor math correct from the first frame.
-            if let hostingView = self.popover.contentViewController?.view {
-                hostingView.layoutSubtreeIfNeeded()
-                self.popover.contentSize = hostingView.fittingSize
-            }
+            self.fitPopoverToContent()
             self.popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             self.popover.contentViewController?.view.window?.makeKey()
         }

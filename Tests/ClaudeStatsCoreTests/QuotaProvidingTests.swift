@@ -57,6 +57,23 @@ final class QuotaProvidingTests: XCTestCase {
         XCTAssertNil(account)
     }
 
+    /// A conformer that overrides nothing but the two required members, so
+    /// the extension defaults are what answer.
+    private struct DefaultsOnlyProvider: QuotaProviding {
+        func currentSnapshot() async throws -> QuotaSnapshot { throw ClaudeStatsError.noQuotaSourceAvailable }
+        func clearCache() throws {}
+    }
+
+    /// A source with no view of other accounts lists none, so the popover
+    /// keeps its single-account view.
+    // breaks-if: the `currentCswapAccounts()` default in the QuotaProviding
+    // extension returns anything other than `.unavailable`.
+    func testDefaultCurrentCswapAccountsIsUnavailable() async {
+        let reading = await DefaultsOnlyProvider().currentCswapAccounts()
+        XCTAssertEqual(reading, .unavailable)
+        XCTAssertTrue(reading.entries.isEmpty)
+    }
+
     /// ``MockQuotaProvider/error`` is the seam the app's own error-path tests
     /// lean on to exercise a failing quota source — nothing proved the mock
     /// itself actually honours it, or that it takes priority over a snapshot

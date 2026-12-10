@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- With cswap installed, the popover shows every cswap account, in two columns once a second account gets a block, and marks the default login.
+
 ### Fixed
 - Token counts and estimated cost were about twice too high because a reply written as several log lines was counted once per line; each reply now counts once.
 

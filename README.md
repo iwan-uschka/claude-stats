@@ -10,7 +10,7 @@ any), filled bottom-up. Click it for the popover:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-popover-dark.png">
-  <img alt="Menu bar glyph and the popover below it, showing the signed-in account's 5-hour/7-day quota, a scoped weekly limit, usage credits, and two matching 30-day blocks: a stacked chart of tokens by source and one of estimated cost by model, each over a table of that window's tokens and spend per band with a total" src="assets/screenshot-popover-light.png" width="420">
+  <img alt="Menu bar glyph and the popover below it, showing two accounts' 5-hour/7-day quota, a scoped weekly limit and usage credits in the left column, and two matching 30-day blocks in the right column: a stacked chart of tokens by source and one of estimated cost by model, each over a table of that window's tokens and spend per band with a total" src="assets/screenshot-popover-light.png" width="640">
 </picture>
 
 ## Download
@@ -34,7 +34,7 @@ Pre-built releases (macOS app bundle, zipped) are available on the
 - Hover either chart to read one day back: that block's table swaps its caption for the day's date and every number with it, so a spike gets a figure without a tooltip covering the plot — and hovering one block leaves the other alone
 - Local session-log parsing (`~/.claude/projects/*/*.jsonl`) — token counts and cost always available, no network or credentials needed
 - Live 5-hour/7-day quota percentage straight from Claude Code's own cached reading — no setup, no hook to install; the `statusLine` hook is optional and just makes it fresher — see [Quota source](#quota-source)
-- Account-aware: the quota section is titled with the Anthropic account Claude Code is logged in as (its login email, or the account's name/ID when no email is on file), and only that account's readings are shown — swapping the global login no longer mixes two accounts' numbers
+- Account-aware: the quota section is titled with the Anthropic account Claude Code is logged in as (its login email, or the account's name/ID when no email is on file). Without cswap only that account's readings are shown, so swapping the global login no longer mixes two accounts' numbers. With cswap, every account it manages gets its own block (see [Quota source](#quota-source))
 - Claude Code's own rate-limit promo notices, shown below the quota bars they apply to, with any link in them clickable
 - FSEvents-driven refresh of local stats — updates on write; the quota reading is also re-polled on a background timer at the configured cadence
 
@@ -62,10 +62,16 @@ installed and freshly fired, the `cached` tag disappears.
 
 **Optional: cswap for per-account numbers.** If you switch between Anthropic
 accounts with [cswap](https://github.com/realiti4/claude-swap), the app reads
-the active account's quota from `cswap status --json`. cswap fetches each
-account's usage with that account's own login, so the bars are right straight
-after a switch, when the two sources above can still show the previous
-account's numbers for a while. The app looks for `cswap` in `~/.local/bin`,
+every account's quota from `cswap list --json`. cswap fetches each account's
+usage with that account's own login, so the bars are right straight after a
+switch, when the two sources above can still show the previous account's
+numbers for a while. The popover shows one block per account, in two columns
+once a second account gets a block. A non-default account with no recent
+reading, a login that expired, or an API key shrinks to a single dimmed line.
+The default account always keeps its full block. The account Claude Code is
+logged in to is marked `default`, and the menu bar glyph follows it. Running
+`cswap list` can renew an expired token of an account that is not the default,
+so the app's poll can do that too. The app looks for `cswap` in `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin` and uses it when found. **Settings →
 Quota source** has a toggle to turn it off and a field for a different path.
 Usage credits still come from Claude Code's cached reading.

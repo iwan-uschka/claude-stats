@@ -1,4 +1,5 @@
 import AppKit
+import ClaudeStatsCore
 import SwiftUI
 
 /// Shared layout constants for the popover, so the label columns of the quota
@@ -6,6 +7,21 @@ import SwiftUI
 enum PopoverMetrics {
     static let popoverWidth: CGFloat = 340
     static let contentPadding: CGFloat = 14
+    /// Width one column's content has, in both layouts: the single column and
+    /// each half of the two-column one. Every row, chart and table is sized
+    /// for it.
+    static let columnWidth: CGFloat = popoverWidth - 2 * contentPadding
+    /// Space between the two columns, with the hairline between them centred
+    /// in it.
+    static let columnGap: CGFloat = 24
+    /// The popover's width with the account blocks in their own left column.
+    static let twoColumnPopoverWidth: CGFloat = 2 * contentPadding + 2 * columnWidth + columnGap
+
+    /// The popover's width for `layout`. Changes while the popover is open
+    /// when an account appears or goes, so ``StatusItemController`` re-fits it.
+    static func width(for layout: AccountsLayout) -> CGFloat {
+        layout.isTwoColumn ? twoColumnPopoverWidth : popoverWidth
+    }
     /// Width of the leading label column shared by every row type.
     ///
     /// 80, sized to the widest label that is not the app's own: the scoped

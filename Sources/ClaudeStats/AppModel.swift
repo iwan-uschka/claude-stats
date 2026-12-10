@@ -103,6 +103,19 @@ final class AppModel: ObservableObject {
     @Published private(set) var dailyHistory: DailyUsageHistory = .empty
     @Published private(set) var usingSampleData: Bool
 
+    /// Every account `cswap list --json` reported on the last poll, in cswap's
+    /// slot order. Empty without cswap, when it is turned off, or when its
+    /// last run failed: the popover then shows ``snapshot``'s account alone,
+    /// as it did before the other accounts were shown. Replaced by every poll
+    /// that reads the accounts, so a failed run takes the extra accounts off
+    /// screen rather than leaving frozen numbers on it. A quota cache clear
+    /// and the account-switch hand-over leave it as it is; the clear's retry
+    /// ladder replaces it on its first poll.
+    ///
+    /// The default account's block is drawn from ``snapshot``, never from its
+    /// entry here; the entry only names it and places it among the others.
+    @Published private(set) var cswapAccounts: CswapAccountsReading = .unavailable
+
     /// Promo lines Claude Code has cached for its own rate-limit bars, shown
     /// in bar order below the quota bars in the popover.
     ///
@@ -491,68 +504,84 @@ final class AppModel: ObservableObject {
                 self.performQuotaCacheClear(.accountSwitch(account))
                 return
             }
-            // The per-branch guards below stay: `currentSnapshot()` is the
-            // longest await here, and a poll cancelled during it must not
-            // clobber `snapshot`/`quotaError` with a superseded result.
-            do {
-                let snapshot = try await quotaProvider.currentSnapshot()
-                guard !Task.isCancelled else { return }
+            // `pollQuota(with:)` keeps a guard in each branch:
+            // `currentSnapshot()` is the longest await here, and a poll
+            // cancelled during it must not clobber `snapshot`/`quotaError`
+            // with a superseded result.
+            await self.pollQuota(with: quotaProvider)
+            // A poll superseded during the snapshot read skips the accounts
+            // read too, so it can't start a `cswap` run whose result it drops.
+            guard !Task.isCancelled else { return }
+            // After the snapshot lands, so the default account's bars don't
+            // wait on it. The provider shares the `cswap` run between the two
+            // calls, so this is not a second process.
+            let accounts = await quotaProvider.currentCswapAccounts()
+            guard !Task.isCancelled else { return }
+            self.cswapAccounts = accounts
+        }
+    }
+
+    /// The snapshot half of ``runQuotaPoll()``: reads the quota and applies the
+    /// result or the failure.
+    private func pollQuota(with quotaProvider: any QuotaProviding) async {
+        do {
+            let snapshot = try await quotaProvider.currentSnapshot()
+            guard !Task.isCancelled else { return }
+            self.snapshot = snapshot
+            self.quotaError = nil
+            self.quotaWarning = nil
+            self.quotaCacheClearedNotice = nil
+        } catch let error as ClaudeStatsError where error.isStaleQuotaSource {
+            guard !Task.isCancelled else { return }
+            // The source has a real reading, just an old one — surface this
+            // as a warning, not an error. A stale-but-present reading also
+            // means the "wait for a fresh render" notice no longer
+            // describes the state.
+            //
+            // Normally `snapshot` is left exactly as-is: it holds the last
+            // reading that *was* fresh when it landed, which beats the
+            // older one this error carries, and the popover's own staleness
+            // check already marks it.
+            //
+            // But when there is no such reading — a cold start where the
+            // source was already stale on the very first poll, or after
+            // `clearQuotaCache()` emptied it — leaving it `nil` means empty
+            // bars forever alongside the warning, even though the reader
+            // had real numbers in hand. Fall back to the rejected reading
+            // the error carries: a stale number beats no number, the same
+            // principle `FreshestQuotaProvider` already applies internally.
+            self.quotaWarning = error.localizedDescription
+            if case .staleQuotaSource(let snapshot, _) = error,
+               self.snapshot == nil || self.snapshot!.capturedAt < snapshot.capturedAt {
                 self.snapshot = snapshot
-                self.quotaError = nil
-                self.quotaWarning = nil
-                self.quotaCacheClearedNotice = nil
-            } catch let error as ClaudeStatsError where error.isStaleQuotaSource {
-                guard !Task.isCancelled else { return }
-                // The source has a real reading, just an old one — surface this
-                // as a warning, not an error. A stale-but-present reading also
-                // means the "wait for a fresh render" notice no longer
-                // describes the state.
-                //
-                // Normally `snapshot` is left exactly as-is: it holds the last
-                // reading that *was* fresh when it landed, which beats the
-                // older one this error carries, and the popover's own staleness
-                // check already marks it.
-                //
-                // But when there is no such reading — a cold start where the
-                // source was already stale on the very first poll, or after
-                // `clearQuotaCache()` emptied it — leaving it `nil` means empty
-                // bars forever alongside the warning, even though the reader
-                // had real numbers in hand. Fall back to the rejected reading
-                // the error carries: a stale number beats no number, the same
-                // principle `FreshestQuotaProvider` already applies internally.
-                self.quotaWarning = error.localizedDescription
-                if case .staleQuotaSource(let snapshot, _) = error,
-                   self.snapshot == nil || self.snapshot!.capturedAt < snapshot.capturedAt {
-                    self.snapshot = snapshot
-                }
-                // The kept reading ages in place: `capturedAt` never moves while
-                // the source is frozen, so a window can roll over inside the
-                // snapshot already on screen. Same rule the readers apply on
-                // every read.
-                self.snapshot = self.snapshot?.droppingExpiredWindows(asOf: self.now())
-                self.quotaError = nil
-                self.quotaCacheClearedNotice = nil
-            } catch ClaudeStatsError.noQuotaSourceAvailable where self.quotaCacheClearedNotice != nil {
-                guard !Task.isCancelled else { return }
-                // The expected outcome right after a clear: nothing has written a
-                // fresh cache yet. `quotaCacheClearedNotice` already says so, so
-                // no error banner — that would read as a fault the user has to
-                // fix rather than a state that resolves itself. Left set.
-                self.quotaError = nil
-                self.quotaWarning = nil
-            } catch {
-                guard !Task.isCancelled else { return }
-                // Replaces the last snapshot rather than leaving it on screen:
-                // once the source has genuinely failed (not just a throttled
-                // skip — this closure only runs when a poll was attempted),
-                // frozen old numbers with no visual change read as live. Any
-                // pending "cache cleared" notice no longer applies either —
-                // this is a real, different failure.
-                self.snapshot = nil
-                self.quotaError = error.localizedDescription
-                self.quotaWarning = nil
-                self.quotaCacheClearedNotice = nil
             }
+            // The kept reading ages in place: `capturedAt` never moves while
+            // the source is frozen, so a window can roll over inside the
+            // snapshot already on screen. Same rule the readers apply on
+            // every read.
+            self.snapshot = self.snapshot?.droppingExpiredWindows(asOf: self.now())
+            self.quotaError = nil
+            self.quotaCacheClearedNotice = nil
+        } catch ClaudeStatsError.noQuotaSourceAvailable where self.quotaCacheClearedNotice != nil {
+            guard !Task.isCancelled else { return }
+            // The expected outcome right after a clear: nothing has written a
+            // fresh cache yet. `quotaCacheClearedNotice` already says so, so
+            // no error banner — that would read as a fault the user has to
+            // fix rather than a state that resolves itself. Left set.
+            self.quotaError = nil
+            self.quotaWarning = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            // Replaces the last snapshot rather than leaving it on screen:
+            // once the source has genuinely failed (not just a throttled
+            // skip — this method only runs when a poll was attempted),
+            // frozen old numbers with no visual change read as live. Any
+            // pending "cache cleared" notice no longer applies either —
+            // this is a real, different failure.
+            self.snapshot = nil
+            self.quotaError = error.localizedDescription
+            self.quotaWarning = nil
+            self.quotaCacheClearedNotice = nil
         }
     }
 
@@ -717,8 +746,17 @@ final class AppModel: ObservableObject {
     /// section falls back to naming itself — the literal "Quota" — rather than
     /// naming nobody. Lives here rather than in the view so both cases are
     /// testable.
+    ///
+    /// With cswap, the default account's own row names it: its `alias`, else
+    /// its email.
     var quotaSectionTitle: String {
-        snapshot?.account?.displayName ?? "Quota"
+        cswapAccounts.defaultEntry?.name ?? snapshot?.account?.displayName ?? "Quota"
+    }
+
+    /// The accounts' arrangement in the popover: which blocks, in what order,
+    /// which dimmed lines, and whether it takes two columns.
+    var accountsLayout: AccountsLayout {
+        AccountsLayout(cswapAccounts)
     }
 
     /// The promo notice for one bar, or `nil` when there is none.
@@ -806,7 +844,8 @@ extension AppModel {
         error: String? = nil,
         warning: String? = nil,
         promoNotices: [RateLimitPromoNotice] = [],
-        usingSampleData: Bool = false
+        usingSampleData: Bool = false,
+        accounts: CswapAccountsReading = .unavailable
     ) -> AppModel {
         let store = MockUsageStore()
         // Inlined here (not a public Core factory) so a preview-only "no
@@ -823,7 +862,7 @@ extension AppModel {
             capturedAt: Date()
         )
         let model = AppModel(
-            quotaProvider: MockQuotaProvider(snapshot: snapshot ?? previewPlaceholder),
+            quotaProvider: MockQuotaProvider(snapshot: snapshot ?? previewPlaceholder, accounts: accounts),
             usageStore: store,
             promoNoticeProvider: MockPromoNoticeProvider(notices: promoNotices),
             usingSampleData: usingSampleData
@@ -833,6 +872,7 @@ extension AppModel {
         model.dailyHistory = (try? store.dailyUsage(days: AppModel.chartWindowDays)) ?? .empty
         model.quotaError = error
         model.quotaWarning = warning
+        model.cswapAccounts = accounts
         return model
     }
 
@@ -884,8 +924,36 @@ extension AppModel {
         active.account = MockQuotaProvider.sampleAccount()
         return preview(
             snapshot: active,
-            promoNotices: [MockPromoNoticeProvider.sampleNotice()]
+            promoNotices: [MockPromoNoticeProvider.sampleNotice()],
+            accounts: MockQuotaProvider.sampleTwoAccounts(now: now)
         )
+    }
+
+    /// The README state without cswap: one account, today's single column.
+    static func previewShowcaseSingleAccount(now: Date = Date()) -> AppModel {
+        var active = MockQuotaProvider.sampleShowcaseSnapshot(now: now)
+        active.account = MockQuotaProvider.sampleAccount()
+        return preview(snapshot: active, promoNotices: [MockPromoNoticeProvider.sampleNotice()])
+    }
+
+    /// Every account state at once: the default, a full block, one with no
+    /// reading, and dimmed lines for each reason.
+    static func previewAccountStates(now: Date = Date()) -> AppModel {
+        var entries = MockQuotaProvider.sampleTwoAccounts(now: now).entries
+        entries.append(CswapAccountEntry(
+            id: "2-team", number: 3, name: "team@example.com", isDefault: false,
+            state: .noReading(lastReadingAt: now.addingTimeInterval(-5 * 3600))))
+        entries.append(CswapAccountEntry(
+            id: "3-old", number: 4, name: "old@example.com", isDefault: false,
+            state: .dimmed(.noRecentReading(lastReadingAt: now.addingTimeInterval(-3 * 86_400)))))
+        entries.append(CswapAccountEntry(
+            id: "4-login", number: 5, name: "lapsed@example.com", isDefault: false,
+            state: .dimmed(.reloginRequired)))
+        entries.append(CswapAccountEntry(
+            id: "5-key", number: 6, name: "api", isDefault: false, state: .dimmed(.apiKey)))
+        var active = MockQuotaProvider.sampleShowcaseSnapshot(now: now)
+        active.account = MockQuotaProvider.sampleAccount()
+        return preview(snapshot: active, accounts: CswapAccountsReading(entries: entries))
     }
 
     /// Live source, but stale — quota still shown, plus a warning line.

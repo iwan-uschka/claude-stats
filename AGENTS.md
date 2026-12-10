@@ -95,28 +95,50 @@ Two independent tiers, deliberately decoupled:
        [claude-swap](https://github.com/realiti4/claude-swap)'s `cswap` polls
        `/api/oauth/usage` with each account's own token, so its reading is
        right for the active account from the first poll.
-       - **Only `cswap status --json` is read**, run as a subprocess.
+       - **Only `cswap list --json` is read**, run as a subprocess.
          `schemaVersion: 1`, additive contract: unknown fields are ignored,
          any other version is refused. The app never calls the endpoint
          itself and never reads `~/.claude-swap-backup/cache/usage.json`
-         (internal, schema v2). A run takes about 0.25 s and is served from
-         `cswap`'s own 180 s cache, so polls don't spend the endpoint's rate
-         budget. `cswap` already reports `usage: null` for a measurement
-         older than its own 5-minute trust limit; the app's 10-minute
-         staleness gate on `usageFetchedAt` sits behind that.
+         (internal, schema v2). Rows are read by field name (`number`,
+         `alias`, `email`, `organizationName`, `organizationUuid`, `active`,
+         `disabled`, `usageStatus`, `usage`, `usageFetchedAt`,
+         `lastGoodFetchedAt`). Checked against `cswap` 0.26.0: `list` rows
+         have no `managed` key (only `status` does), so never require one.
+         Test fixtures must keep the real shape. A run is served from `cswap`'s own 180 s
+         cache, so polls don't spend the endpoint's rate budget. `cswap`
+         already reports `usage: null` for a measurement older than its own
+         5-minute trust limit; the app's 10-minute staleness gate on
+         `usageFetchedAt` sits behind that.
+       - **`cswap list` can renew an expired token.** Unlike `cswap status`,
+         which only reads the active account, `list` fetches every account
+         and may refresh the token of a non-default one. That is `cswap`'s own
+         behaviour and the reason the app runs `list` at the poll cadence and
+         no faster: the output of one run is reused for 5 s
+         (`CswapQuotaProvider.outputReuseWindow`), so the snapshot call and
+         the accounts call of one poll share a single process, and a failed
+         run is reused the same way. A cancelled call is never memoised. The
+         8 s timeout was sized for one account. Several accounts each cost
+         a network round trip on a cold cache, so a setup that hits the
+         timeout falls back to the single-account view until a run completes.
+         This has not been measured against a real multi-account setup.
        - **Every failure falls back** to the hook-then-backup ladder: binary
          missing or not executable, turned off, a launch failure, a timeout
          (8 s, `CswapQuotaProvider.defaultTimeout`, waited off the main
          actor; a run still going is killed), a non-zero exit, output that
          isn't a JSON object, another `schemaVersion`, a top-level `error`
-         object, `active` missing or `null`, `managed` not `true`,
-         `usage: null`, both windows absent or expired (`QuotaWindow.isLive`),
-         or a missing or stale `usageFetchedAt`. "Not installed" and "off"
+         object, no `accounts` list, no row with `active: true`, that row's
+         `managed` set to `false`, `usage: null`, both windows absent or expired
+         (`QuotaWindow.isLive`), or a missing or stale `usageFetchedAt`. The
+         accounts call never throws: any of these, or an empty list, gives the
+         single-account view. "Not installed" and "off"
          are `noQuotaSourceAvailable`, the lowest-ranked error, so they never
          change the error a machine without `cswap` shows. A run the user
          could act on (`token_expired`, a crash) is
          `unexpectedQuotaResponse`, ranked with the passive sources' errors
          when every source fails.
+       - **Which row.** The default login is the row with `active: true`.
+         It is read again on every run, so a `cswap switch` moves the default
+         on the next poll.
        - **Mapping.** `fiveHour` / `sevenDay` `pct` and `resetsAt` become the
          two windows (`resetsAt` may be absent; it carries microseconds and
          `+00:00`). `usageFetchedAt` (`Z`) is `capturedAt`. `scoped[]`
@@ -197,18 +219,22 @@ Two independent tiers, deliberately decoupled:
        account's numbers into a fresh, new-account-stamped file *after* the
        clear. So the clear does not replace the mislabel guard above, which
        stays the defence against exactly that.
-     - **Only the active account is shown. The inactive-account rows were
-       removed; don't re-add them.** The popover used to list every other
-       account group below the active one, collapsed, with ✓/✕ markers. It went
-       for two reasons. An inactive account's numbers are a **frozen copy**:
-       its cache files are only written while that account is logged in on
-       this Mac, so the rows can never update, and a reading that looks live
-       can be days behind. And those groups are **not covered by the mislabel
-       guard**, which only checks readings stamped with the account
-       `cachedUsageUtilization` describes, so a mislabelled file under another
-       account's stamp would be shown unchallenged. Per-account grouping and
-       the guard stay: they are what keeps the *active* bars honest. The one
-       question still asked of the other groups is whether any exist with a
+     - **The passive sources show only the active account. Don't re-add
+       inactive-account rows built from them.** The popover used to list every
+       other account group from the statusline cache files, collapsed, with
+       ✓/✕ markers. It went for two reasons. An inactive account's numbers
+       there are a **frozen copy**: its cache files are only written while that
+       account is logged in on this Mac, so the rows can never update, and a
+       reading that looks live can be days behind. And those groups are **not
+       covered by the mislabel guard**, which only checks readings stamped with
+       the account `cachedUsageUtilization` describes, so a mislabelled file
+       under another account's stamp would be shown unchallenged. That ban
+       stands for every setup without `cswap`. With `cswap`, other accounts are
+       shown from `cswap list --json` instead (see "More than one account"
+       under the popover sketch), where each account's numbers come from its
+       own token on every poll and are not a frozen copy. Per-account grouping
+       and the guard stay: they are what keeps the *default* bars honest. The
+       one question still asked of the other groups is whether any exist with a
        live window (`StatuslineCacheReader.hasReadingsForOtherAccounts()`,
        behind the internal `OtherAccountReadingsReporting` protocol): the
        state file naming an account that has *no* readings anywhere while
@@ -702,9 +728,9 @@ me@example.com                  cached
                                     short uuid), but only when something on
                                     disk says; an unstamped reading (or no reading at
                                     all) titles the section `Quota` rather than
-                                    guessing a name. No other account is ever
-                                    listed (see "Only the active account is
-                                    shown"). Tooltip distinguishes a named
+                                    guessing a name. Other accounts are listed
+                                    only from `cswap` (see "More than one
+                                    account"). Tooltip distinguishes a named
                                     account from the unstamped fallback.
                                     The trailing tag is `cached` while Claude
                                     Code's own cached reading serves, and
@@ -1320,9 +1346,71 @@ reading keeps the last numbers with a terracotta staleness warning.
 "Clear Quota Cache" deletes the statusline cache only: the whole per-session
 directory plus the legacy single file. `~/.claude.json` is Claude Code's, not
 ours, so the bars fall back to the cached-state numbers rather than going
-empty. The same clear runs without the button when a poll sees Claude Code
+empty. It also drops the `cswap list` output kept for
+`CswapQuotaProvider.outputReuseWindow`, so the re-poll runs `cswap` again
+instead of reading output from before the clear. The same clear runs without the button when a poll sees Claude Code
 logged in as a different account (see "An account switch clears the
 statusline cache on its own" above).
+
+#### More than one account
+
+With `cswap` installed and answering, the popover shows every account it
+manages, not only the default one. The data comes from the same
+`cswap list --json` run as the default account's reading
+(`CswapQuotaProvider.currentCswapAccounts()`, which never throws). Any failure
+or an empty list gives today's single-account popover. `AppModel.cswapAccounts`
+holds the result, and `AccountsLayout` decides what to draw.
+
+Each row of the list is one of these states
+(`CswapAccountParser`, `CswapAccountEntry.State`):
+
+- **Full block** for a usable reading: at least one live window and a
+  `usageFetchedAt` inside the 10-minute staleness threshold. Expired windows
+  are dropped per account, as for the default one.
+- **Full block with "no reading"** when `usage` is `null` or unusable but the
+  row's `lastGoodFetchedAt` is less than 24 hours old. The rows stay and read
+  as no reading, with the age of the last good one. Exactly 24 hours old is
+  already the next state.
+- **Dimmed line** when there is no usable reading and none within 24 hours (or
+  ever). It names the account and the date of the last reading when known.
+- **Dimmed line "log in again"** for `usageStatus: relogin_required`, and
+  **dimmed line "no subscription quota"** for `usageStatus: api_key`. Both
+  apply at once, whatever else the row carries.
+- A `disabled: true` row is shown like any other.
+- An unknown `usageStatus` falls through to the rules above. A malformed row
+  (not an object, or with no alias, email or organisation name) or one with
+  `managed: false` is skipped and never hides the rest.
+- A lapsed subscription is not a status `cswap` names. It shows up as
+  `usage: null`, so it takes the "no reading" and 24-hour path.
+- The default login always gets a full block, whatever its own state, and is
+  never also a dimmed line. Its bars still come from the hook, then
+  `cachedUsageUtilization` ladder, with the credits and scoped backfill. When
+  `cswap` does not list the default login (unmanaged), it gets its own first
+  block ahead of the listed accounts.
+
+Layout (`PopoverView`, `PopoverMetrics`):
+
+- Two or more full blocks make **two columns**, `PopoverMetrics.twoColumnPopoverWidth`
+  wide. The left column holds the full blocks in slot order, then the dimmed
+  lines. The right column holds By source, By model, the error lines and the
+  sample-data line. The footer spans both. With fewer than two full blocks the
+  popover is the usual single column at `popoverWidth`, and dimmed lines sit
+  under the bars.
+- The left column never sets the popover's height. It scrolls when it is taller
+  than the right one. The height comes from the right column alone, which is
+  why the left `ScrollView` sits in an `.overlay` of a width placeholder.
+- A block is titled by the account's alias, else its email. The default is
+  marked with a "default" tag in two-column mode. Clicking a block does
+  nothing. Credits in non-default blocks come from `usage.spend` in major
+  units. The promo notice, staleness warning and cache-cleared notice appear
+  only in the default block.
+- The menu bar glyph follows the default account. There is no setting for any
+  of this. The charts stay machine-wide.
+- A poll that changes the column count while the popover is open re-fits it:
+  `StatusItemController` observes `AppModel.$cswapAccounts` and sets
+  `popover.contentSize` from the hosting view's `fittingSize` one run-loop turn
+  later, which keeps `NSPopover` anchored to the status item. Offscreen tests
+  cover the sizes. The anchoring itself needs a check on a real screen.
 
 ### Settings
 
@@ -1516,10 +1604,13 @@ image if dropped:
 
 - **Mock data.** One fixture, `AppModel.previewShowcase(now:)`, also driven by
   a `#Preview` in `PopoverView.swift`, so the canvas and the committed PNG
-  cannot drift. It composes the promo notice, the scoped weekly row and a
-  part-spent `MockQuotaProvider.sampleShowcaseSnapshot(now:)`; the glyph is
-  drawn from that *same* snapshot via `MenuBarGlyph.image(for:)`, so its bars
-  can never disagree with the popover's rows.
+  cannot drift. It composes the promo notice, the scoped weekly row, a
+  part-spent `MockQuotaProvider.sampleShowcaseSnapshot(now:)` and a second
+  cswap account (`MockQuotaProvider.sampleTwoAccounts(now:)`), so the README
+  shows the two-column layout. `AppModel.previewShowcaseSingleAccount(now:)`
+  is the same data without cswap, for tests of the single-column layout. The
+  glyph is drawn from that *same* snapshot via `MenuBarGlyph.image(for:)`, so
+  its bars can never disagree with the popover's rows.
 - **A pinned clock.** The PNGs are committed, so `renderDate` is a fixed
   `Date` fed to both the snapshot and `PopoverClock(now:)` (never resumed, so
   it never ticks). Without it every run rewrites the countdowns and dirties

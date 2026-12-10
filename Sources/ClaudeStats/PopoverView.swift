@@ -84,22 +84,87 @@ struct PopoverView: View {
         // builds and measures both charts, so letting the two sections each ask
         // for it would do that work twice per render for one identical value.
         let yLabelWidth = chartYLabelWidth
+        let layout = model.accountsLayout
         return VStack(alignment: .leading, spacing: PopoverMetrics.sectionSpacing) {
             header
-            quotaSection
-            Divider()
-            sourceSection(yLabelWidth: yLabelWidth)
-            Divider()
-            modelSection(yLabelWidth: yLabelWidth)
-            if model.usingSampleData {
-                sampleDataLine
+            if layout.isTwoColumn {
+                twoColumns(layout, yLabelWidth: yLabelWidth)
+            } else {
+                // Today's single column. The one block's dimmed lines, if any,
+                // sit right under its bars.
+                quotaSection(marked: false)
+                dimmedLines(layout.dimmedLines)
+                Divider()
+                usageContent(yLabelWidth: yLabelWidth)
             }
-            ForEach(Array(model.activeErrors.enumerated()), id: \.offset) { _, error in errorLine(error) }
             Divider()
             footer
         }
         .padding(PopoverMetrics.contentPadding)
-        .frame(width: PopoverMetrics.popoverWidth)
+        .frame(width: PopoverMetrics.width(for: layout))
+    }
+
+    /// Everything but the quota blocks: the two usage blocks, the sample-data
+    /// line and the error lines. The right column of the two-column layout,
+    /// and what follows the quota block in the single one.
+    @ViewBuilder
+    private func usageContent(yLabelWidth: CGFloat) -> some View {
+        sourceSection(yLabelWidth: yLabelWidth)
+        Divider()
+        modelSection(yLabelWidth: yLabelWidth)
+        if model.usingSampleData {
+            sampleDataLine
+        }
+        ForEach(Array(model.activeErrors.enumerated()), id: \.offset) { _, error in errorLine(error) }
+    }
+
+    // MARK: - Two columns
+
+    /// Account blocks on the left, usage on the right, the footer beneath both.
+    ///
+    /// The right column alone sets the height. The left column is laid over
+    /// it, not beside it, so it is proposed that height and scrolls when its
+    /// blocks are taller, and accounts can never make the popover taller. An
+    /// empty placeholder holds the left column's width in the row.
+    private func twoColumns(_ layout: AccountsLayout, yLabelWidth: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Color.clear
+                .frame(width: PopoverMetrics.columnWidth)
+            Divider()
+                .padding(.horizontal, (PopoverMetrics.columnGap - 1) / 2)
+            VStack(alignment: .leading, spacing: PopoverMetrics.sectionSpacing) {
+                usageContent(yLabelWidth: yLabelWidth)
+            }
+            .frame(width: PopoverMetrics.columnWidth, alignment: .topLeading)
+        }
+        .overlay(alignment: .topLeading) {
+            accountsColumn(layout)
+                .frame(width: PopoverMetrics.columnWidth)
+        }
+    }
+
+    /// The full blocks in slot order, then the dimmed lines. Nothing in it is
+    /// clickable.
+    private func accountsColumn(_ layout: AccountsLayout) -> some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: PopoverMetrics.sectionSpacing) {
+                ForEach(Array(layout.blocks.enumerated()), id: \.offset) { index, block in
+                    if index > 0 { Divider() }
+                    switch block {
+                    case .defaultAccount:
+                        quotaSection(marked: true)
+                    case .account(let entry):
+                        accountBlock(entry)
+                    }
+                }
+                if !layout.dimmedLines.isEmpty {
+                    Divider()
+                    dimmedLines(layout.dimmedLines)
+                }
+            }
+            .frame(width: PopoverMetrics.columnWidth, alignment: .topLeading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     // MARK: - Header
@@ -121,18 +186,17 @@ struct PopoverView: View {
 
     // MARK: - Quota windows
 
-    private var quotaSection: some View {
+    /// The default account's block: the one fed by the hook-then-backup ladder
+    /// (or cswap's reading of it), carrying the promo notices, the staleness
+    /// warning and the cache-cleared notice. Those belong to this block alone.
+    ///
+    /// `marked` adds the "default" tag, which only means something next to
+    /// other accounts' blocks.
+    private func quotaSection(marked: Bool) -> some View {
         VStack(alignment: .leading, spacing: PopoverMetrics.quotaRowSpacing) {
-            quotaTitleRow
+            quotaTitleRow(marked: marked)
             if let snapshot = model.snapshot {
-                quotaWindowRow(.fiveHour, window: snapshot.fiveHour)
-                quotaWindowRow(.sevenDay, window: snapshot.sevenDay)
-                ForEach(snapshot.scopedWeekly) { limit in
-                    scopedWeeklyRow(limit)
-                }
-                if let credits = snapshot.usageCredits {
-                    usageCreditsRow(credits)
-                }
+                quotaRows(snapshot)
                 promoNoticeLines
                 if let warning = model.quotaWarning {
                     Text(warning)
@@ -158,25 +222,101 @@ struct PopoverView: View {
         }
     }
 
+    /// The bars of one reading: both windows, the scoped weekly rows and the
+    /// usage credits. Shared by every account's block, so they can't drift on
+    /// which rows exist.
+    @ViewBuilder
+    private func quotaRows(_ snapshot: QuotaSnapshot) -> some View {
+        quotaWindowRow(.fiveHour, window: snapshot.fiveHour)
+        quotaWindowRow(.sevenDay, window: snapshot.sevenDay)
+        ForEach(snapshot.scopedWeekly) { limit in
+            scopedWeeklyRow(limit)
+        }
+        if let credits = snapshot.usageCredits {
+            usageCreditsRow(credits)
+        }
+    }
+
+    /// Another cswap account's block: its name, then the same rows the default
+    /// block has, from its own reading. With no reading right now the rows
+    /// read `no data`, and a caption says when the last good one was.
+    private func accountBlock(_ entry: CswapAccountEntry) -> some View {
+        VStack(alignment: .leading, spacing: PopoverMetrics.quotaRowSpacing) {
+            HStack {
+                Text(entry.name)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help("Anthropic account \(entry.name), as cswap lists it.")
+                Spacer(minLength: PopoverMetrics.rowSpacing)
+            }
+            .font(PopoverMetrics.sectionTitleFont)
+            switch entry.state {
+            case .reading(let snapshot):
+                quotaRows(snapshot)
+            case .noReading(let lastReadingAt):
+                quotaWindowRow(.fiveHour, window: nil)
+                quotaWindowRow(.sevenDay, window: nil)
+                Text(DisplayFormat.noReadingCaption(lastReadingAt: lastReadingAt, now: now))
+                    .font(PopoverMetrics.captionFont)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .dimmed:
+                // A dimmed account has no block; `AccountsLayout` never
+                // routes one here.
+                EmptyView()
+            }
+        }
+    }
+
+    /// One dimmed line per account that has no block: its name and why.
+    @ViewBuilder
+    private func dimmedLines(_ entries: [CswapAccountEntry]) -> some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(entries) { entry in
+                    if case .dimmed(let reason) = entry.state {
+                        // `.help` carries the full line, since a long name can
+                        // truncate the reason off the end.
+                        let line = DisplayFormat.dimmedAccountLine(name: entry.name, reason: reason)
+                        Text(line)
+                            .font(PopoverMetrics.captionFont)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(line)
+                    }
+                }
+            }
+        }
+    }
+
     /// The quota block's section title, plus the freshness tag on the same
     /// line — the shape "By source" and "By model" already use, so the quota
     /// rows read as a titled section rather than as a preamble to the popover.
     ///
-    /// The title names the active Anthropic account when something on disk
+    /// The title names the default Anthropic account when something on disk
     /// actually said which one (see ``AppModel/quotaSectionTitle``); the
     /// tooltip is the one thing that still distinguishes a named account from
     /// the unstamped fallback, since the title itself deliberately reads as a
-    /// section name in that case. Only the active account is ever shown —
-    /// see `AGENTS.md` for why the inactive-account rows were removed.
+    /// section name in that case. Other accounts are shown only from cswap's
+    /// own list — see `AGENTS.md` for why the passive sources' inactive-account
+    /// rows were removed.
     ///
     /// The tag is trailing rather than on a line of its own: it is metadata
     /// about the numbers below, and the title row has the width for it.
-    private var quotaTitleRow: some View {
+    private func quotaTitleRow(marked: Bool) -> some View {
         HStack {
             Text(model.quotaSectionTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(Self.accountHelp(for: model.snapshot))
+            if marked {
+                Text("default")
+                    .font(PopoverMetrics.captionFont)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .help("The login Claude Code itself uses. The menu bar glyph, the notices and warnings follow this account.")
+            }
             Spacer(minLength: PopoverMetrics.rowSpacing)
             if let snapshot = model.snapshot {
                 sourceTagLine(for: snapshot)
@@ -204,11 +344,11 @@ struct PopoverView: View {
 
     /// One of the two account-wide quota bars.
     ///
-    /// Used by *both* branches of ``quotaSection`` so a snapshot and an empty
-    /// state can't drift apart on which rows exist or what they're called. The
-    /// bar's promo notice is *not* rendered here — see ``promoNoticeLines``,
-    /// which collects them below the last row so a full-width line never splits
-    /// the column of bars.
+    /// Used by both branches of ``quotaSection`` and by ``accountBlock(_:)``,
+    /// so a reading and an empty state can't drift apart on which rows exist
+    /// or what they're called. The bar's promo notice is *not* rendered here —
+    /// see ``promoNoticeLines``, which collects them below the last row so a
+    /// full-width line never splits the column of bars.
     ///
     /// A `nil` `window` — no snapshot at all, or a snapshot on which no source
     /// reported this window — renders the row as no reading rather than 0%; see
@@ -562,12 +702,13 @@ struct PopoverView: View {
     /// The popover's actions, including "Clear Quota Cache".
     ///
     /// That button sits here rather than under the quota rows it acts on: the
-    /// quota section is limited to the active account's own numbers (see
-    /// `AGENTS.md`, "Only the active account is shown"), so there is no natural
-    /// place for a manual action among them. It is deliberately not gated on
-    /// `snapshot == nil` — the whole point is to clear a value that looks live
-    /// but is wrong, every session's cache file agreeing on a bad number, so it
-    /// has to be reachable while a number is on screen.
+    /// quota blocks are each one account's own numbers (see `AGENTS.md`, "The
+    /// passive sources show only the active account" and "More than one
+    /// account"), so there is no natural place for a manual action among them.
+    /// It is deliberately not gated on `snapshot == nil` — the whole point is
+    /// to clear a value that looks live but is wrong, every session's cache
+    /// file agreeing on a bad number, so it has to be reachable while a number
+    /// is on screen.
     private var footer: some View {
         HStack(spacing: 6) {
             Button("Refresh") { model.refresh(force: true) }

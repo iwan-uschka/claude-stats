@@ -3,7 +3,7 @@ import Foundation
 /// Source of live account-wide quota percentages (tier 2 of the data layer).
 ///
 /// Three real implementations, all reporting Anthropic's own numbers:
-/// ``CswapQuotaProvider`` (the third-party switcher's `status --json`;
+/// ``CswapQuotaProvider`` (the third-party switcher's `list --json`;
 /// `.cswap`, optional, and the primary whenever it is installed and answers),
 /// ``StatuslineCacheReader`` (our `statusLine` hook's disk cache; `.official`,
 /// opt-in, and the primary without `cswap`) and ``CachedUtilizationReader``
@@ -70,6 +70,18 @@ public protocol QuotaProviding: Sendable {
     /// automatic cache clear.
     func currentAccount() async -> QuotaAccount?
 
+    /// Every account the third-party switcher `cswap` manages, with its own
+    /// reading, for the popover's account blocks.
+    ///
+    /// **Never throws.** Empty means the single-account view: no switcher,
+    /// turned off, a failed run, or nothing listed. The reason a reading failed
+    /// is ``currentSnapshot()``'s to report. ``CswapQuotaProvider`` answers
+    /// from the same `cswap list --json` run as its snapshot, and
+    /// ``FreshestQuotaProvider`` forwards its `cswap` source's answer. The
+    /// default implementation is empty, which is right for a source that has no
+    /// view of other accounts.
+    func currentCswapAccounts() async -> CswapAccountsReading
+
     /// Discards whatever on-disk or cached state backs this source, so the next
     /// ``currentSnapshot()`` reflects only data written after this call.
     ///
@@ -100,6 +112,8 @@ extension QuotaProviding {
     }
 
     public func currentAccount() async -> QuotaAccount? { nil }
+
+    public func currentCswapAccounts() async -> CswapAccountsReading { .unavailable }
 }
 
 /// A quota source that can see readings for accounts other than the active
@@ -111,9 +125,11 @@ extension QuotaProviding {
 /// Internal and separate from ``QuotaProviding`` on purpose. The protocol used
 /// to carry a public `otherAccountSnapshots()` that built a full snapshot per
 /// inactive account for the popover to list; that display is gone (see
-/// `AGENTS.md`, "Only the active account is shown"), and this yes/no is all
-/// that is left of it. ``StatuslineCacheReader`` is the only real conformer; a
-/// statusline source that doesn't conform can't tell accounts apart, and
+/// `AGENTS.md`, "The passive sources show only the active account"), and this
+/// yes/no is all that is left of it. Other accounts now come from `cswap`
+/// instead, through ``QuotaProviding/currentCswapAccounts()``.
+/// ``StatuslineCacheReader`` is the only real conformer; a statusline source
+/// that doesn't conform can't tell accounts apart, and
 /// ``FreshestQuotaProvider`` treats it as having no other accounts.
 protocol OtherAccountReadingsReporting: Sendable {
     /// `true` when some account group other than the one the active reading

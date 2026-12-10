@@ -12,10 +12,12 @@ public struct MockQuotaProvider: QuotaProviding {
     private final class Box: @unchecked Sendable {
         var snapshot: QuotaSnapshot?
         var error: ClaudeStatsError?
+        var accounts: CswapAccountsReading
 
-        init(snapshot: QuotaSnapshot?, error: ClaudeStatsError?) {
+        init(snapshot: QuotaSnapshot?, error: ClaudeStatsError?, accounts: CswapAccountsReading) {
             self.snapshot = snapshot
             self.error = error
+            self.accounts = accounts
         }
     }
 
@@ -34,12 +36,22 @@ public struct MockQuotaProvider: QuotaProviding {
         set { box.error = newValue }
     }
 
+    /// What ``currentCswapAccounts()`` answers. Empty by default, the
+    /// single-account view.
+    public var accounts: CswapAccountsReading {
+        get { box.accounts }
+        set { box.accounts = newValue }
+    }
+
     public init(
         snapshot: QuotaSnapshot = MockQuotaProvider.sampleSnapshot(),
-        error: ClaudeStatsError? = nil
+        error: ClaudeStatsError? = nil,
+        accounts: CswapAccountsReading = .unavailable
     ) {
-        self.box = Box(snapshot: snapshot, error: error)
+        self.box = Box(snapshot: snapshot, error: error, accounts: accounts)
     }
+
+    public func currentCswapAccounts() async -> CswapAccountsReading { box.accounts }
 
     public func currentSnapshot() async throws -> QuotaSnapshot {
         if let error = box.error { throw error }
@@ -136,6 +148,50 @@ public struct MockQuotaProvider: QuotaProviding {
         )
         snapshot.scopedWeekly = [QuotaScopedLimit(label: "Fable", percentUsed: 42)]
         return snapshot
+    }
+}
+
+extension MockQuotaProvider {
+    /// A second account for previews and the README screenshots: placeholder
+    /// numbers, a cswap-sourced reading with part-spent usage credits, and the
+    /// sample organization under its own `work@example.com` email.
+    public static func sampleOtherAccountSnapshot(now: Date = Date()) -> QuotaSnapshot {
+        QuotaSnapshot(
+            fiveHour: QuotaWindow(percentUsed: 14, resetsAt: now.addingTimeInterval(3 * 3600 + 5 * 60)),
+            sevenDay: QuotaWindow(percentUsed: 57, resetsAt: now.addingTimeInterval(2 * 86_400 + 9 * 3600)),
+            confidence: .cswap,
+            capturedAt: now.addingTimeInterval(-90),
+            scopedWeekly: [QuotaScopedLimit(label: "Fable", percentUsed: 18)],
+            usageCredits: UsageCredits(
+                used: MoneyAmount(amountMinor: 640, currency: "EUR", exponent: 2),
+                limit: MoneyAmount(amountMinor: 3_300, currency: "EUR", exponent: 2),
+                percentUsed: 19,
+                severity: "normal",
+                limitReached: false
+            ),
+            account: QuotaAccount(
+                uuid: "cswap:work@example.com",
+                email: "work@example.com",
+                organizationName: "Example Org",
+                organizationUuid: "a1b2c3d4-0000-0000-0000-000000000000"
+            )
+        )
+    }
+
+    /// The sample account as the default login plus one more cswap account, in
+    /// slot order: what a two-account setup lists.
+    public static func sampleTwoAccounts(now: Date = Date()) -> CswapAccountsReading {
+        // The real parser stamps `account` on every entry's snapshot.
+        var defaultSnapshot = sampleShowcaseSnapshot(now: now)
+        defaultSnapshot.account = sampleAccount()
+        return CswapAccountsReading(entries: [
+            CswapAccountEntry(
+                id: "0-me@example.com", number: 1, name: sampleAccount().displayName, isDefault: true,
+                state: .reading(defaultSnapshot)),
+            CswapAccountEntry(
+                id: "1-work@example.com", number: 2, name: "work@example.com", isDefault: false,
+                state: .reading(sampleOtherAccountSnapshot(now: now))),
+        ])
     }
 }
 
