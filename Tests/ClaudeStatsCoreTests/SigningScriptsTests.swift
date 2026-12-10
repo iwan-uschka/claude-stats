@@ -1,8 +1,9 @@
 import XCTest
 
-/// Runs the real `scripts/signing_identity.sh`, `scripts/sign_app.sh` and
-/// `scripts/sparkle_public_key.sh` against fake `security` and `codesign`
-/// binaries on `$PATH`. Nothing here reads a keychain or signs anything.
+/// Runs the real `scripts/signing_identity.sh`, `scripts/sign_app.sh`,
+/// `scripts/sparkle_public_key.sh` and the key check at the top of
+/// `make_app.sh` against fake `security`, `codesign` and `swift` binaries on
+/// `$PATH`. Nothing here reads a keychain, builds or signs anything.
 final class SigningScriptsTests: XCTestCase {
     private var directory: URL!
     private var fakeBin: URL!
@@ -66,9 +67,13 @@ final class SigningScriptsTests: XCTestCase {
     }
 
     private func run(_ script: String, _ arguments: [String] = [], environment: [String: String] = [:]) throws -> Result {
+        try run(path: Self.script(script), arguments, environment: environment)
+    }
+
+    private func run(path: String, _ arguments: [String] = [], environment: [String: String] = [:]) throws -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [Self.script(script)] + arguments
+        process.arguments = [path] + arguments
         var env = [
             "HOME": directory.path,
             "PATH": "\(fakeBin.path):/usr/bin:/bin",
@@ -145,6 +150,20 @@ final class SigningScriptsTests: XCTestCase {
         XCTAssertTrue(security.hasSuffix("login.keychain-db"), security)
     }
 
+    // breaks-if: `signing_identity.sh` drops or renames the
+    // CLAUDE_STATS_KEYCHAIN override, so a custom keychain is ignored and the
+    // login keychain is searched instead.
+    func testTheKeychainCanBeChosenByEnvironment() throws {
+        try listing([(hashA, "Claude Stats Signing", "CSSMERR_TP_NOT_TRUSTED")])
+        let keychain = directory.appendingPathComponent("custom.keychain-db").path
+
+        let result = try run("signing_identity.sh", environment: ["CLAUDE_STATS_KEYCHAIN": keychain])
+
+        XCTAssertEqual(result.status, 0)
+        let security = try XCTUnwrap(try calls().first { $0.hasPrefix("security ") })
+        XCTAssertTrue(security.hasSuffix(" \(keychain)"), security)
+    }
+
     // breaks-if: the status filter in `signing_identity.sh` accepts anything
     // but CSSMERR_TP_NOT_TRUSTED, so a CSSMERR_TP_CERT_EXPIRED certificate
     // is used and codesign refuses it later.
@@ -194,6 +213,7 @@ final class SigningScriptsTests: XCTestCase {
 
         let result = try run("signing_identity.sh", environment: ["CLAUDE_STATS_SIGN_IDENTITY": "Other Identity"])
 
+        XCTAssertEqual(result.status, 0)
         XCTAssertEqual(result.stdout, "\(hashB)\n")
     }
 
@@ -209,6 +229,8 @@ final class SigningScriptsTests: XCTestCase {
         XCTAssertTrue(result.stderr.contains("security"), result.stderr)
     }
 
+    // breaks-if: `signing_identity.sh` falls through to exit 0 (or prints a
+    // hash) when the listing holds no identity rows.
     func testAnEmptyKeychainCountsAsMissing() throws {
         try listing([])
 
@@ -355,6 +377,17 @@ final class SigningScriptsTests: XCTestCase {
         XCTAssertEqual(try codesignCalls().count, 7)
     }
 
+    // breaks-if: the `${1:?}` usage guard in `sign_app.sh` is removed
+    func testAMissingAppArgumentFailsWithUsageBeforeSigningAnything() throws {
+        try listing([(hashA, "Claude Stats Signing", "CSSMERR_TP_NOT_TRUSTED")])
+
+        let result = try run("sign_app.sh", [])
+
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains("usage"), result.stderr)
+        XCTAssertTrue(try codesignCalls().isEmpty)
+    }
+
     // breaks-if: `sign_app.sh` stops checking for the framework, so a bundle
     // without Sparkle is signed and ships.
     func testAMissingFrameworkStopsBeforeSigning() throws {
@@ -393,6 +426,8 @@ final class SigningScriptsTests: XCTestCase {
         XCTAssertNotEqual(result.status, 0)
     }
 
+    // breaks-if: `sign_app.sh` drops `--force` from a `codesign` call, so a
+    // second run fails on the signature the first one left.
     func testSigningTwiceRepeatsTheSameCalls() throws {
         // Idempotent: every call carries --force, so the second run replaces
         // the first signature instead of failing on it.
@@ -457,6 +492,49 @@ final class SigningScriptsTests: XCTestCase {
         }
     }
 
+    // breaks-if: the `${1:?}` usage guard in `sparkle_public_key.sh` is
+    // removed, so a call without a path reads "" as a missing file (exit 2)
+    // and make_app.sh only warns.
+    func testAMissingKeyFileArgumentFailsWithUsage() throws {
+        let result = try run("sparkle_public_key.sh", [])
+
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertNotEqual(result.status, 2)
+        XCTAssertEqual(result.stdout, "")
+        XCTAssertTrue(result.stderr.contains("usage"), result.stderr)
+    }
+
+    // breaks-if: `sparkle_public_key.sh` treats any non-regular path as
+    // missing again, so a key-file setting that points at a directory only
+    // warns and the build ships without SUPublicEDKey.
+    func testADirectoryInsteadOfAKeyFileIsAnError() throws {
+        let path = directory.appendingPathComponent("SparklePublicKey.txt", isDirectory: true)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+
+        let result = try run("sparkle_public_key.sh", [path.path])
+
+        XCTAssertEqual(result.status, 1, result.stderr)
+        XCTAssertEqual(result.stdout, "")
+        XCTAssertTrue(result.stderr.contains("not a regular file"), result.stderr)
+    }
+
+    // breaks-if: `sparkle_public_key.sh` drops its readability check, so an
+    // unreadable key file reads as empty (exit 2) and make_app.sh ships an
+    // app without SUPublicEDKey after a mere warning.
+    func testAnUnreadableFileIsAnErrorNotAbsent() throws {
+        // root reads a mode-000 file anyway, so the case cannot occur there.
+        try XCTSkipIf(getuid() == 0, "root can read any file")
+        let path = try keyFile(validKey + "\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
+
+        let result = try run("sparkle_public_key.sh", [path])
+
+        XCTAssertEqual(result.status, 1, result.stderr)
+        XCTAssertEqual(result.stdout, "")
+        XCTAssertTrue(result.stderr.contains("not readable"), result.stderr)
+    }
+
     // breaks-if: the length check in `sparkle_public_key.sh` loosens, so a
     // truncated or padded key reaches Info.plist.
     func testAKeyOffByOneInLengthIsRejected() throws {
@@ -486,7 +564,7 @@ final class SigningScriptsTests: XCTestCase {
 
             XCTAssertEqual(result.status, 1, content)
             XCTAssertEqual(result.stdout, "", content)
-            XCTAssertTrue(result.stderr.contains("not a Sparkle public key"), content)
+            XCTAssertTrue(result.stderr.contains("not a Sparkle public key"), "\(content): \(result.stderr)")
         }
     }
 
@@ -498,5 +576,56 @@ final class SigningScriptsTests: XCTestCase {
         XCTAssertEqual(result.status, 1)
         XCTAssertEqual(result.stdout, "")
         XCTAssertTrue(result.stderr.contains("exactly one line"), result.stderr)
+    }
+
+    // MARK: - make_app.sh key check
+
+    /// Runs `make_app.sh` with a fake `swift` that logs its call and exits 97,
+    /// so the script never gets past the build step: it cannot touch the
+    /// repo's `ClaudeStats.app` or `.build`. The key check runs before the
+    /// build, which is all these tests reach.
+    private func runMakeAppUpToTheBuild(keyFile: String) throws -> Result {
+        try writeFake("swift", body: """
+            echo "swift $*" >> "$FAKE_LOG"
+            exit 97
+            """)
+        return try run(
+            path: Self.repoRoot.appendingPathComponent("make_app.sh").path, ["1.2.3"],
+            environment: ["CLAUDE_STATS_SPARKLE_KEY_FILE": keyFile])
+    }
+
+    private func swiftCalls() throws -> [String] {
+        try calls().filter { $0.hasPrefix("swift ") }
+    }
+
+    // breaks-if: the `*) exit 1` arm of the key-status case in make_app.sh is
+    // removed or falls through, or the key check moves back after
+    // `swift build`, so a malformed key no longer stops the build up front.
+    func testAMalformedKeyFileStopsMakeAppBeforeTheBuild() throws {
+        let result = try runMakeAppUpToTheBuild(keyFile: try keyFile("not a key\n"))
+
+        XCTAssertEqual(result.status, 1, result.stdout + result.stderr)
+        XCTAssertTrue(result.stderr.contains("not a Sparkle public key"), result.stderr)
+        XCTAssertTrue(try swiftCalls().isEmpty)
+    }
+
+    // breaks-if: the exit-2 arm in make_app.sh stops the build or drops the
+    // warning, so a checkout without a key file either cannot build at all or
+    // ships an app that installs nothing without saying so.
+    func testAMissingKeyFileWarnsAndGoesOnToTheBuild() throws {
+        let result = try runMakeAppUpToTheBuild(keyFile: try keyFile(nil))
+
+        XCTAssertEqual(result.status, 97, result.stdout + result.stderr)
+        XCTAssertTrue(result.stdout.contains("warning"), result.stdout)
+        XCTAssertTrue(result.stdout.contains("SUPublicEDKey left out"), result.stdout)
+        XCTAssertEqual(try swiftCalls(), ["swift build -c release"])
+    }
+
+    func testAValidKeyFileGoesOnToTheBuildWithoutAWarning() throws {
+        let result = try runMakeAppUpToTheBuild(keyFile: try keyFile(validKey + "\n"))
+
+        XCTAssertEqual(result.status, 97, result.stdout + result.stderr)
+        XCTAssertFalse(result.stdout.contains("warning"), result.stdout)
+        XCTAssertEqual(try swiftCalls(), ["swift build -c release"])
     }
 }

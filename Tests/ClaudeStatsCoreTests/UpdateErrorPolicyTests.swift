@@ -50,7 +50,7 @@ final class UpdateErrorPolicyTests: XCTestCase {
     }
 
     // breaks-if: `logMessage` stops following NSUnderlyingErrorKey, so the
-    // cause (here the 404 on the feed) never reaches the log.
+    // cause (here the offline error two levels down) never reaches the log.
     func testTheLogLineNamesEveryUnderlyingError() throws {
         let network = NSError(
             domain: NSURLErrorDomain, code: -1009,
@@ -68,8 +68,8 @@ final class UpdateErrorPolicyTests: XCTestCase {
         XCTAssertTrue(message.contains("NSURLErrorDomain -1009"), message)
     }
 
-    // breaks-if: `logMessage` follows the underlying chain without a depth
-    // limit, so a chain that loops back on itself never returns.
+    // breaks-if: `logMessage` follows the underlying chain past
+    // `maximumChainDepth`, so a deep (or cyclic) chain is not truncated.
     func testAnUnderlyingChainIsCutOffAtTheDepthLimit() throws {
         var chain = sparkleError(2001, message: "link 0")
         for index in 1...(UpdateErrorPolicy.maximumChainDepth + 5) {
@@ -84,6 +84,8 @@ final class UpdateErrorPolicyTests: XCTestCase {
         )
     }
 
+    // breaks-if: `logMessage` appends a separator or a phantom link when the
+    // error has no NSUnderlyingErrorKey.
     func testAnErrorWithoutAnUnderlyingErrorIsOneLink() throws {
         let message = try XCTUnwrap(UpdateErrorPolicy.logMessage(for: sparkleError(2001)))
 

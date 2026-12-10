@@ -205,8 +205,9 @@ final class AppModel: ObservableObject {
     /// The two update switches in Settings. This is the source of truth;
     /// Sparkle's own stored copy is overwritten from it, never read back.
     @Published private(set) var updateSettings: UpdateSettings
-    /// `true` while an update check runs, whoever started it. Settings
-    /// disables its button meanwhile.
+    /// `true` while a check the user started via ``checkForUpdates()`` runs,
+    /// and `false` again only after such a check ends. Settings disables its
+    /// button meanwhile. Checks Sparkle schedules on its own are not tracked.
     @Published private(set) var isCheckingForUpdates = false
     /// `true` once ``startUpdater()`` has handed the settings to a started
     /// updater. Stays `false` for a `swift run` binary.
@@ -279,6 +280,11 @@ final class AppModel: ObservableObject {
         updater.start(settings: updateSettings)
         updaterStarted = true
     }
+
+    /// Whether this build can run an updater at all: it has one and runs from
+    /// a `.app` bundle. `false` for a `swift run` binary, where Settings
+    /// explains why its update controls do nothing.
+    var updaterAvailable: Bool { updater != nil && runsFromAppBundle }
 
     /// Whether Settings may offer "Check for Updates…".
     var canCheckForUpdates: Bool { updaterStarted && !isCheckingForUpdates }

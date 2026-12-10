@@ -87,6 +87,24 @@ final class AppModelUpdaterTests: XCTestCase {
         XCTAssertEqual(updater.started.count, 1)
     }
 
+    func testTheUpdaterIsAvailableWithAnUpdaterInsideABundle() throws {
+        let defaults = try makeDefaults()
+
+        XCTAssertTrue(makeModel(updater: StubUpdater(), defaults: defaults).updaterAvailable)
+    }
+
+    // breaks-if: `updaterAvailable` stops checking `runsFromAppBundle` or the
+    // updater, so Settings hides the development-build caption on a `swift run`
+    // binary whose update controls do nothing.
+    func testTheUpdaterIsUnavailableOutsideABundleOrWithoutAnUpdater() throws {
+        let defaults = try makeDefaults()
+
+        XCTAssertFalse(makeModel(updater: StubUpdater(), inBundle: false, defaults: defaults).updaterAvailable)
+        XCTAssertFalse(makeModel(updater: nil, defaults: defaults).updaterAvailable)
+    }
+
+    // breaks-if: `startUpdater` stops requiring a non-nil `updater`, so a model
+    // without one reports `updaterStarted` and, through it, `canCheckForUpdates`.
     func testAModelWithoutAnUpdaterStartsNothingAndCannotCheck() throws {
         let model = makeModel(updater: nil, defaults: try makeDefaults())
 

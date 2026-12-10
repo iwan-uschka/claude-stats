@@ -1350,8 +1350,9 @@ suite rather than in whatever domain the process happens to have.
     `SUScheduledCheckInterval` (86400) and, when `Resources/SparklePublicKey.txt`
     holds a valid key, `SUPublicEDKey`. `scripts/sparkle_public_key.sh` owns
     the key rule (one line, 44 characters of base64): exit 2 for a missing or
-    empty file (warning, nothing installable), exit 1 for a malformed one
-    (build stops).
+    empty file (warning, nothing installable), exit 1 for a malformed or
+    unreadable one, or a path that is not a regular file (build stops before
+    `swift build`).
   - Signing sits in `scripts/sign_app.sh` (parts inside out, then the app,
     then `codesign --verify --deep --strict`) and `scripts/signing_identity.sh`
     (`security find-identity -p codesigning` without `-v`, because a
@@ -1360,8 +1361,9 @@ suite rather than in whatever domain the process happens to have.
     It returns the certificate's hash, so an old expired certificate of the
     same name cannot make `codesign` ambiguous. No identity means an ad-hoc
     signature and a warning, unless `CLAUDE_STATS_REQUIRE_IDENTITY=1`.
-  - Signing and publishing the appcast is not part of `make_app.sh` yet. Until
-    it exists, a build checks for updates, gets a 404 for the feed and logs it.
+  - Signing the update archive with the Sparkle EdDSA key and publishing
+    `appcast.xml` are not part of `make_app.sh` or `make_release.sh` yet. Until
+    they exist, a build checks for updates, gets a 404 for the feed and logs it.
 - `assets/claude-mark.svg` is the source for both the status-item glyph and
   the generated `AppIcon.appiconset`. Regenerate PNG sizes from it rather
   than hand-drawing a new mark.
@@ -1373,9 +1375,10 @@ suite rather than in whatever domain the process happens to have.
   `Sources/ClaudeStats/Assets.xcassets`, writes `Info.plist`, embeds Sparkle, signs.
   Omit the version to take the newest released one from `CHANGELOG.md`.
 - `bash make_release.sh <x.y.z>` stamps `[Unreleased]` in `CHANGELOG.md`,
-  calls `make_app.sh`, zips with a SHA-256 sidecar, prints the
-  `gh release create` command. Refuses to run on a dirty tree, an existing
-  tag, a non-semver version, or an empty `[Unreleased]`.
+  calls `make_app.sh` with `CLAUDE_STATS_REQUIRE_IDENTITY=1`, zips with a
+  SHA-256 sidecar, prints the `gh release create` command. Refuses to run on a
+  dirty tree, an existing tag, a non-semver version, or an empty
+  `[Unreleased]`, and fails without the "Claude Stats Signing" certificate.
 - `bash scripts/make_icon.sh` regenerates the `AppIcon.appiconset` PNGs
   (16/32/64/128/256/512/1024) from `scripts/make_icon.swift`'s own drawing
   code (three generic rounded bars, no Claude branding; deliberate, since a

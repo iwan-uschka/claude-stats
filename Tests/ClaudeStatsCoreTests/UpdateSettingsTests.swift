@@ -27,7 +27,30 @@ final class UpdateSettingsTests: XCTestCase {
             UpdateSettings(automaticallyChecks: false, automaticallyDownloads: true)
         )
 
-        UpdateSettings(automaticallyChecks: true, automaticallyDownloads: true).save(to: defaults)
+        UpdateSettings(automaticallyChecks: true, automaticallyDownloads: false).save(to: defaults)
+        XCTAssertEqual(
+            UpdateSettings.load(from: defaults),
+            UpdateSettings(automaticallyChecks: true, automaticallyDownloads: false)
+        )
+    }
+
+    // breaks-if: `load` stops falling back to the defaults for a non-Bool stored
+    // value, for example by switching to `defaults.bool(forKey:)`, which would
+    // turn automatic checks off.
+    func testAStoredValueOfTheWrongTypeFallsBackToTheDefaults() throws {
+        let defaults = try makeDefaults()
+        defaults.set("yes", forKey: UpdateSettings.automaticallyChecksDefaultsKey)
+        defaults.set("no", forKey: UpdateSettings.automaticallyDownloadsDefaultsKey)
+
+        XCTAssertEqual(UpdateSettings.load(from: defaults), UpdateSettings())
+    }
+
+    // breaks-if: `load` reads the checks key with `defaults.bool(forKey:)`, so a
+    // domain holding only the downloads key turns automatic checks off.
+    func testOnlyTheDownloadsKeyStoredKeepsChecksOn() throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: UpdateSettings.automaticallyDownloadsDefaultsKey)
+
         XCTAssertEqual(
             UpdateSettings.load(from: defaults),
             UpdateSettings(automaticallyChecks: true, automaticallyDownloads: true)

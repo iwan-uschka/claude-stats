@@ -545,11 +545,16 @@ struct SettingsView: View {
             Toggle(
                 "Download and install updates automatically",
                 isOn: Binding(
-                    get: { model.updateSettings.automaticallyDownloads },
+                    get: { model.updateSettings.effectiveAutomaticallyDownloads },
                     set: { model.setAutomaticallyDownloadsUpdates($0) }
                 )
             )
             .disabled(!model.updateSettings.canChooseAutomaticDownload)
+            if !model.updaterAvailable {
+                Text("Not available in development builds.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

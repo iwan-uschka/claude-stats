@@ -1,7 +1,11 @@
 import XCTest
 
-/// Sparkle stays behind one file so the rest of the app, and every test, can
-/// be built and run without it.
+/// Sparkle stays behind one file under `Sources/`, so `AppModel` and
+/// `ClaudeStatsCore` can be built and run without touching it, and
+/// `ClaudeStatsCoreTests` builds without Sparkle at all. The guard scans
+/// `Sources/` only. `ClaudeStatsTests` links the app target, so it builds
+/// against Sparkle regardless, and an `import Sparkle` under `Tests/` goes
+/// unchecked.
 final class SparkleImportGuardTests: XCTestCase {
     private static let sourcesURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // ClaudeStatsTests
@@ -10,6 +14,11 @@ final class SparkleImportGuardTests: XCTestCase {
         .appendingPathComponent("Sources", isDirectory: true)
 
     /// `import Sparkle`, `@_exported import Sparkle`, `import class Sparkle.SPUUpdater`.
+    ///
+    /// Known limitation: the pattern reads lines, not Swift. A line starting
+    /// with `import Sparkle` inside a `/* ... */` block or a multi-line string
+    /// literal counts as an import, so the guard reports a phantom importer
+    /// (a loud failure, never a missed import).
     static let importPattern = #"(?m)^\s*(@\w+(\([^)]*\))?\s+)*import\s+(\w+\s+)?Sparkle\b"#
 
     static func importsSparkle(_ source: String) -> Bool {
@@ -47,6 +56,8 @@ final class SparkleImportGuardTests: XCTestCase {
         }
     }
 
+    // breaks-if: `importPattern` loses its `\b` or its line-start anchor, so
+    // `SparkleKit` or a mention inside a `//` comment counts as an import.
     func testTheDetectorIgnoresOtherModulesAndMentions() {
         for line in [
             "import SparkleKit",

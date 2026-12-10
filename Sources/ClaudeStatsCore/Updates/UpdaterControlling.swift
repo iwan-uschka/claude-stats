@@ -5,8 +5,10 @@ import Foundation
 /// or starts Sparkle.
 @MainActor
 public protocol UpdaterControlling: AnyObject {
-    /// Called on the main actor with `true` when a check starts and `false`
-    /// when it ends, whoever started it.
+    /// Called on the main actor with `true` when a check the user started via
+    /// ``checkForUpdates()`` starts, and with `false` when that check ends.
+    /// `false` follows only a `true` it reported. Scheduled checks are not
+    /// tracked.
     var onCheckingChanged: ((Bool) -> Void)? { get set }
 
     /// Applies `settings`, then starts the updater and its schedule.

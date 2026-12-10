@@ -1,8 +1,10 @@
 import Foundation
 
 /// Single source of truth for "is this a `swift build`/`swift run` dev binary,
-/// not the packaged `.app` release" — consumed by ``LaunchAtLogin``,
-/// ``MenuBarGlyph``, and ``StatusItemController``.
+/// not the packaged `.app` release". Login items, the dev-build UI markers and
+/// the updater all depend on it (search for `isDevelopmentBuild` before
+/// changing the check); the updater must not start Sparkle without the
+/// bundle's `Info.plist`.
 enum BuildEnvironment {
     /// `SMAppService.mainApp` (login items) and dev-build UI markers all need
     /// a real `.app` bundle; a bundle-less dev binary doesn't have one.

@@ -2,7 +2,7 @@
 
 Menu bar app for macOS showing live Claude token usage. Sibling to
 [exelban/stats](https://github.com/exelban/stats). Built with Swift +
-SwiftUI, no external dependencies.
+SwiftUI, with [Sparkle](https://sparkle-project.org) as the only dependency (in-app updates).
 
 In the menu bar it is one glyph — the Claude mark plus a thin bar per limit
 (5-hour, 7-day, highest scoped weekly, and usage credits when the account has
@@ -18,7 +18,7 @@ any), filled bottom-up. Click it for the popover:
 Pre-built releases (macOS app bundle, zipped) are available on the
 [Releases page](https://github.com/iwan-uschka/claude-stats/releases).
 
-> **Note:** the app is signed with a self-signed certificate, not an Apple Developer ID, and is not notarized. Right-click → Open on first launch to bypass Gatekeeper. After that, the app updates itself with [Sparkle](https://sparkle-project.org): it checks the appcast once a day, and **Settings → Updates** has switches for the daily check and for installing without asking, plus a "Check for Updates…" button. An update Sparkle downloads itself opens without a Gatekeeper prompt.
+> **Note:** the app is signed with a self-signed certificate, not an Apple Developer ID, and is not notarized. Right-click → Open on first launch to bypass Gatekeeper. After that, the app checks the appcast once a day and can update itself with [Sparkle](https://sparkle-project.org) once a release that publishes an appcast and carries Sparkle's public key is installed. **Settings → Updates** has switches for the daily check and for installing without asking, plus a "Check for Updates…" button. An update Sparkle downloads itself opens without a Gatekeeper prompt.
 
 > **Note:** move the app to `/Applications` before enabling **Settings → General →
 > Launch at login** — the login item records the bundle's location, so
@@ -98,7 +98,7 @@ This produces `ClaudeStats.app` in the project root — a release binary assembl
 bash make_release.sh 0.1.0
 ```
 
-Stamps `CHANGELOG.md`, builds the app, zips it as `ClaudeStats-vX.Y.Z.zip` with a SHA-256 checksum, and prints the `gh release create` command to run.
+Stamps `CHANGELOG.md`, builds the app, zips it as `ClaudeStats-vX.Y.Z.zip` with a SHA-256 checksum, and prints the `gh release create` command to run. Unlike `make_app.sh`, it stops with an error if the `Claude Stats Signing` certificate is missing instead of signing ad hoc.
 
 ## Development
 

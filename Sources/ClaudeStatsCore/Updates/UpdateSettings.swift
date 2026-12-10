@@ -31,8 +31,8 @@ public struct UpdateSettings: Sendable, Equatable {
     static let automaticallyChecksDefaultsKey = "de.bitgrip.claude-stats.updatesAutomaticallyCheck"
     static let automaticallyDownloadsDefaultsKey = "de.bitgrip.claude-stats.updatesAutomaticallyDownload"
 
-    /// Reads the stored settings. An absent key means the default: checks on,
-    /// downloads off.
+    /// Reads the stored settings. An absent key, or one holding a non-Bool
+    /// value, means the default: checks on, downloads off.
     public static func load(from defaults: UserDefaults) -> UpdateSettings {
         UpdateSettings(
             automaticallyChecks: defaults.object(forKey: automaticallyChecksDefaultsKey) as? Bool ?? true,

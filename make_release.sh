@@ -64,8 +64,10 @@ awk -v ver="${VERSION}" -v date="${TODAY}" '
 
 echo "→ CHANGELOG.md updated"
 
-# Build app bundle — pass the version explicitly so it can't drift from the tag
-bash make_app.sh "${VERSION}"
+# Build app bundle — pass the version explicitly so it can't drift from the tag.
+# A release must carry the stable signing identity, or Sparkle updates lose it,
+# so a missing certificate fails the release instead of signing ad hoc.
+CLAUDE_STATS_REQUIRE_IDENTITY=1 bash make_app.sh "${VERSION}"
 
 if [ ! -d ClaudeStats.app ]; then
   echo "error: ClaudeStats.app not found — did make_app.sh fail?"
@@ -95,6 +97,10 @@ echo ""
 echo "     gh release create ${TAG} ${ZIPFILE} ${ZIPFILE}.sha256 \\"
 echo "       --title \"ClaudeStats ${VERSION}\" \\"
 echo "       --notes-file <(awk \"/^\#\# \[${VERSION}\]/{found=1; next} found && /^\#\# \[/{exit} found{print}\" CHANGELOG.md)"
+echo ""
+echo "  Installed copies update through Sparkle only once appcast.xml on main lists this release."
+echo "  Signing the archive and publishing appcast.xml is not automated yet, so do it by hand"
+echo "  or existing installs never see this release."
 echo ""
 echo "  Note for users: the app is self-signed, not notarized — on macOS 15+ they must allow it under"
 echo "  System Settings → Privacy & Security after the first blocked launch attempt."

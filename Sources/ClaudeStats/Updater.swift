@@ -10,6 +10,10 @@ import Sparkle
 /// `Info.plist` (`make_app.sh` writes them), so nothing starts outside a `.app`.
 @MainActor
 final class Updater: UpdaterControlling {
+    /// Reports only checks the user started via ``checkForUpdates()``:
+    /// `true` when one starts, `false` when its cycle ends. Scheduled checks
+    /// are not tracked, and ``setChecking(_:)`` drops a cycle end that no
+    /// reported `true` preceded.
     var onCheckingChanged: ((Bool) -> Void)?
 
     private let delegate = Delegate()
