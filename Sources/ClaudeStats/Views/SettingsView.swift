@@ -240,7 +240,8 @@ struct SettingsView: View {
                 set: { model.setCswapEnabled($0) }
             )
         )
-        Text("cswap (claude-swap) fetches each account's usage with that account's own login, so the bars stay right after you switch accounts.")
+        // A string literal is a LocalizedStringKey, so the Markdown link renders clickable.
+        Text("[cswap (claude-swap)](https://github.com/realiti4/claude-swap) is a separate multi-account switcher for Claude Code. It fetches each account's usage with that account's own login, so the bars stay right after you switch accounts.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
