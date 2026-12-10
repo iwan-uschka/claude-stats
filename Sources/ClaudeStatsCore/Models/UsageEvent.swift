@@ -107,8 +107,8 @@ public struct ReplyKey: Sendable, Hashable, Comparable {
     public static func < (lhs: ReplyKey, rhs: ReplyKey) -> Bool { lhs.hash < rhs.hash }
 }
 
-/// One token-bearing line from a session JSONL, reduced to just what the stats
-/// layer needs: when it happened, where it came from, which model answered, and
+/// One assistant reply from the session JSONLs (the earliest of the lines that
+/// share its ``ReplyKey``), reduced to just what the stats layer needs: when it happened, where it came from, which model answered, and
 /// how many tokens it burned.
 ///
 /// Only `assistant` lines carrying a `message.usage` object become events —
@@ -140,7 +140,7 @@ public struct UsageEvent: Sendable, Hashable {
     public let sessionID: String?
 
     /// Identity of the reply this line belongs to, or `nil` when the line has
-    /// no `message.id`. Lines without a key are never treated as copies.
+    /// no `message.id` or an empty one. Lines without a key are never treated as copies.
     public let replyKey: ReplyKey?
 
     public init(

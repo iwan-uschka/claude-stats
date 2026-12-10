@@ -52,7 +52,8 @@ public final class SessionCorpusIndex {
     private struct CachedFile {
         var modificationDate: Date
         var fileSize: Int
-        /// Events newer than the fold cutoff, oldest-first (parse order).
+        /// Events newer than the fold cutoff. In parse order, except that a copy
+        /// promoted from `shadowed` is appended at the end.
         var recentEvents: [UsageEvent]
         /// This file's events that aged past the cutoff, folded per model ID.
         var foldedByModel: [String?: HistoricalModelUsage]

@@ -155,6 +155,30 @@ final class ReplyDeduplicationTests: XCTestCase {
         XCTAssertTrue(result.events.allSatisfy { $0.replyKey == nil })
     }
 
+    // breaks-if: message.id or requestId decode strictly as String again, so a non-string value fails the whole line
+    func testANonStringMessageIDOrRequestIDKeepsTheLine() {
+        let numericID = line(messageID: "msg_1")
+            .replacingOccurrences(of: #""id":"msg_1""#, with: #""id":42"#)
+        let objectRequest = line(requestID: "req_1")
+            .replacingOccurrences(of: #""requestId":"req_1""#, with: #""requestId":{"x":1}"#)
+        let nullRequest = line(requestID: "req_1")
+            .replacingOccurrences(of: #""requestId":"req_1""#, with: #""requestId":null"#)
+        let result = parse([numericID, objectRequest, nullRequest])
+
+        XCTAssertTrue(result.skippedLines.isEmpty)
+        XCTAssertEqual(result.events.count, 2, "the two lines with a usable id and no usable requestId are one reply")
+        XCTAssertNil(result.events[0].replyKey)
+        XCTAssertEqual(result.events[1].replyKey, ReplyKey(messageID: "msg_1", requestID: nil))
+    }
+
+    // breaks-if: the hash seed or constants change, or Hasher replaces the fixed FNV mixing
+    func testReplyKeyHashIsStableAcrossRuns() {
+        XCTAssertEqual(ReplyKey(messageID: "msg_1", requestID: "req_1").hash, 0xdad8_7b47_36e7_4c8b)
+        XCTAssertEqual(ReplyKey(messageID: "msg_ü", requestID: "req_1").hash, 0xfc73_77ea_abb9_7e02)
+        XCTAssertNotEqual(ReplyKey(messageID: "msg_1", requestID: nil), ReplyKey(messageID: "msg_1", requestID: ""))
+        XCTAssertEqual(ReplyKey(messageID: "msg_1", requestID: nil), ReplyKey(messageID: "msg_1", requestID: nil))
+    }
+
     // breaks-if: a missing requestId makes the parser skip the check or treat it as an empty string
     func testAMissingRequestIDIsPartOfTheKey() {
         let twoWithout = parse([line(requestID: nil), line(requestID: nil)])
@@ -190,11 +214,13 @@ final class ReplyDeduplicationTests: XCTestCase {
         XCTAssertEqual(result.events.map(\.usage.inputTokens), [1, 2, 3])
     }
 
+    // breaks-if: collapseRepeatedReplies drops the only event, or fails on an empty event list
     func testEmptyAndSingleLineFilesNeedNoCollapsing() {
         XCTAssertEqual(parse([]).events.count, 0)
         XCTAssertEqual(parse([line()]).events.count, 1)
     }
 
+    // breaks-if: collapseRepeatedReplies drops or swallows malformed lines instead of leaving them in skippedLines
     func testMalformedLinesAreStillReportedNextToCollapsedReplies() {
         let result = parse([line(), line(), #"{"type":"assistant","truncated"#])
         XCTAssertEqual(result.events.count, 1)
@@ -282,6 +308,7 @@ final class ReplyDeduplicationTests: XCTestCase {
         XCTAssertEqual(events.map(\.entrypoint), [.cli])
     }
 
+    // breaks-if: a rebuild of unchanged files registers or folds a reply a second time
     func testARepeatedRebuildChangesNothing() throws {
         try write("a", [line(), line(messageID: "msg_2", requestID: "req_2")])
         try write("b", [line(), line(hoursAgo: 400)])
@@ -326,6 +353,7 @@ final class ReplyDeduplicationTests: XCTestCase {
         XCTAssertEqual(tokens(index.rebuild()), single, "b's aged copy is folded in when a goes")
     }
 
+    // breaks-if: dropping a file that only shadows a reply also removes the copy another file counts
     func testDeletingTheNonCountingFileChangesNothing() throws {
         try write("a", [line()])
         let b = try write("b", [line()])
@@ -375,8 +403,9 @@ final class ReplyDeduplicationTests: XCTestCase {
         XCTAssertEqual(totals(of: store), totals(of: makeIndex(clock: Clock(Self.referenceNow)).rebuild()))
     }
 
+    // breaks-if: the index reparses files that only share history with the changed file
     func testAppendingToAFileDoesNotReparseTheFilesSharingItsHistory() throws {
-        let a = try write("a", [line(hoursAgo: 400), line(messageID: "msg_2", requestID: "req_2", hoursAgo: 3)])
+        try write("a", [line(hoursAgo: 400), line(messageID: "msg_2", requestID: "req_2", hoursAgo: 3)])
         try write("b", [line(hoursAgo: 400), line(messageID: "msg_2", requestID: "req_2", hoursAgo: 3)])
         let counter = ParseCounter()
         let index = makeIndex(clock: Clock(Self.referenceNow), counter: counter)
@@ -386,7 +415,6 @@ final class ReplyDeduplicationTests: XCTestCase {
             line(hoursAgo: 400), line(messageID: "msg_2", requestID: "req_2", hoursAgo: 3),
             line(messageID: "msg_3", requestID: "req_3", hoursAgo: 0.5),
         ])
-        _ = a
         counter.reset()
         let store = index.rebuild(changed: FileChangeBatch(changes: [change("a", .modified)]))
         XCTAssertEqual(counter.parsedPaths, ["a.jsonl"])
@@ -422,6 +450,10 @@ final class ReplyDeduplicationTests: XCTestCase {
         let names = ["a", "b", "c", "d"]
         let ages: [Double] = [0.5, 1, 2, 30, 190, 200, 400, 500]
         let entrypoints = ["cli", "sdk-cli", "claude-vscode"]
+        // Each write gets its own strictly later mtime. The index skips a file
+        // whose mtime and size match its cache, and a rewrite can keep the size,
+        // so a coarse filesystem clock would otherwise hide the change.
+        var fileStamp = Date(timeIntervalSince1970: 1_700_000_000)
         for seed in 1...12 {
             var random = SeededGenerator(state: UInt64(seed))
             for name in names { try? FileManager.default.removeItem(at: projectDirectory.appendingPathComponent("\(name).jsonl")) }
@@ -450,6 +482,8 @@ final class ReplyDeduplicationTests: XCTestCase {
                         ))
                     }
                     try write(name, lines)
+                    fileStamp = fileStamp.addingTimeInterval(1)
+                    try FileManager.default.setAttributes([.modificationDate: fileStamp], ofItemAtPath: url.path)
                 }
                 if random.next(6) == 0 { clock.now = clock.now.addingTimeInterval(Double(1 + random.next(120)) * 3600) }
 

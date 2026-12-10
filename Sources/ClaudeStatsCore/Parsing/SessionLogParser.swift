@@ -160,8 +160,8 @@ public struct SessionLogParser: Sendable {
             usage: rawUsage.tokenUsage,
             isSidechain: raw.isSidechain ?? false,
             sessionID: raw.sessionId,
-            replyKey: raw.message?.id.flatMap { id in
-                id.isEmpty ? nil : ReplyKey(messageID: id, requestID: raw.requestId)
+            replyKey: raw.message?.id?.value.flatMap { id in
+                id.isEmpty ? nil : ReplyKey(messageID: id, requestID: raw.requestId?.value)
             }
         )
     }
@@ -367,11 +367,11 @@ private struct RawLogLine: Decodable {
     var timestamp: String?
     var isSidechain: Bool?
     var sessionId: String?
-    var requestId: String?
+    var requestId: LenientString?
     var message: RawMessage?
 
     struct RawMessage: Decodable {
-        var id: String?
+        var id: LenientString?
         var role: String?
         var model: String?
         var usage: RawUsage?
@@ -401,6 +401,15 @@ private struct RawLogLine: Decodable {
                 ephemeral5mInputTokens: cacheCreation?.ephemeral5mInputTokens ?? 0,
                 ephemeral1hInputTokens: cacheCreation?.ephemeral1hInputTokens ?? 0
             )
+        }
+    }
+
+    /// A key only deduplication reads. A value that is not a string decodes to
+    /// `nil` instead of failing the line, so its token counts are not lost.
+    struct LenientString: Decodable {
+        var value: String?
+        init(from decoder: Decoder) throws {
+            value = try? decoder.singleValueContainer().decode(String.self)
         }
     }
 

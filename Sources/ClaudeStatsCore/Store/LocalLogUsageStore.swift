@@ -162,6 +162,10 @@ public struct LocalLogUsageStore: UsageStoring {
 
     /// Copy of this store with extra events folded in — the incremental-refresh
     /// path for when the watcher reports a single changed session file.
+    ///
+    /// Does not deduplicate by ``ReplyKey``: an event whose key the store
+    /// already holds counts again. Callers must pass only replies the store
+    /// does not already hold.
     public func adding(events newEvents: [UsageEvent], skippedLines newSkipped: [ClaudeStatsError] = []) -> LocalLogUsageStore {
         LocalLogUsageStore(
             events: events + newEvents,
