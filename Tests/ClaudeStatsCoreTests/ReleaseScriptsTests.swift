@@ -447,6 +447,7 @@ final class ReleaseScriptsTests: XCTestCase {
 
         XCTAssertEqual(result.status, 1, result.output)
         XCTAssertTrue(result.stdout.contains("missing or empty"), result.stdout)
+        XCTAssertTrue(result.stdout.contains("generate_keys --account claude-stats"), result.stdout)
         XCTAssertEqual(try calls("make_app"), [])
         XCTAssertEqual(try git("tag"), "")
         XCTAssertEqual(try read("CHANGELOG.md"), Self.changelog)
@@ -534,7 +535,7 @@ final class ReleaseScriptsTests: XCTestCase {
         let result = try makeRelease(environment: ["CLAUDE_STATS_SIGN_UPDATE": elsewhere.appendingPathComponent("tool").path])
 
         XCTAssertEqual(result.status, 0, result.output)
-        XCTAssertEqual(try calls("elsewhere"), ["elsewhere ClaudeStats-v1.2.3.zip"])
+        XCTAssertEqual(try calls("elsewhere"), ["elsewhere --account claude-stats ClaudeStats-v1.2.3.zip"])
     }
 
     // breaks-if: the feed check in make_release.sh is removed, so a release
@@ -660,7 +661,8 @@ final class ReleaseScriptsTests: XCTestCase {
         XCTAssertFalse(result.stdout.contains("git add appcast.xml"), result.stdout)
     }
 
-    // breaks-if: the call to `sign_update` gains an argument, such as
+    // breaks-if: the call to `sign_update` drops `--account claude-stats` (and
+    // so signs with the shared default entry), gains an argument such as
     // `-s <key>` or `--ed-key-file`, or the key reaches the output or a file
     // in the repo. The fakes log arguments only, so a key handed over through
     // the environment or stdin is outside what this test sees.
@@ -669,7 +671,7 @@ final class ReleaseScriptsTests: XCTestCase {
 
         XCTAssertEqual(result.status, 0, result.output)
         // The only place a key can enter is sign_update's own keychain read.
-        XCTAssertEqual(try calls("sign_update"), ["sign_update ClaudeStats-v1.2.3.zip"])
+        XCTAssertEqual(try calls("sign_update"), ["sign_update --account claude-stats ClaudeStats-v1.2.3.zip"])
         let everyCall = try String(contentsOf: log, encoding: .utf8)
         XCTAssertFalse(everyCall.contains(secret), everyCall)
         XCTAssertFalse(result.output.contains(secret), result.output)

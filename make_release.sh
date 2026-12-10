@@ -23,6 +23,9 @@ ITEM_FILE="build/ClaudeStats-${TAG}-appcast-item.xml"
 TODAY=$(date +%Y-%m-%d)
 REPO_URL="https://github.com/iwan-uschka/claude-stats"
 PLIST_BUDDY=/usr/libexec/PlistBuddy
+# This app's own keychain entry for Sparkle's private key. Sparkle's default
+# entry is shared by every app that names none.
+SPARKLE_ACCOUNT="claude-stats"
 
 # shellcheck source=scripts/appcast_lib.sh
 source scripts/appcast_lib.sh
@@ -74,7 +77,7 @@ SPARKLE_KEY_STATUS=0
 SPARKLE_KEY=$(bash scripts/sparkle_public_key.sh "$SPARKLE_KEY_FILE") || SPARKLE_KEY_STATUS=$?
 case "$SPARKLE_KEY_STATUS" in
   0) ;;
-  2) echo "error: ${SPARKLE_KEY_FILE} is missing or empty — run generate_keys and commit the public key it prints"; exit 1 ;;
+  2) echo "error: ${SPARKLE_KEY_FILE} is missing or empty — run generate_keys --account ${SPARKLE_ACCOUNT} and commit the public key it prints"; exit 1 ;;
   *) exit 1 ;;
 esac
 
@@ -123,7 +126,7 @@ fi
 # `sign_update --ed-key-file -`), change only this function. Prints
 # sign_update's `sparkle:edSignature="…" length="…"` line.
 sparkle_sign() {
-  "$SIGN_UPDATE" "$1"
+  "$SIGN_UPDATE" --account "$SPARKLE_ACCOUNT" "$1"
 }
 
 START_HEAD=$(git rev-parse HEAD)

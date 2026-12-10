@@ -110,7 +110,7 @@ This puts the item first in `appcast.xml` on `main`, refuses a wrong branch, a m
 
 ### One-time setup for the maintainer
 
-1. Create the signing key once. `generate_keys` (in `.build/artifacts/sparkle/Sparkle/bin/` after `swift package resolve`) stores the private key in the login keychain and prints the public key. Commit the public key as `Resources/SparklePublicKey.txt`, and keep a backup of the private key (`generate_keys -x`) in a password manager. A lost key means every user installs the next release by hand once.
+1. Create the signing key once. `generate_keys --account claude-stats` (in `.build/artifacts/sparkle/Sparkle/bin/` after `swift package resolve`) stores the private key in the login keychain and prints the public key. The account name gives this app its own keychain entry, and `make_release.sh` signs with that entry. Commit the public key as `Resources/SparklePublicKey.txt`, and keep a backup of the private key (`generate_keys --account claude-stats -x <file>`, then delete the file) in a password manager. A lost key means every user installs the next release by hand once.
 2. Make the self-signed `Claude Stats Signing` code-signing certificate in the login keychain.
 3. Cut the first Sparkle release with `make_release.sh`, publish it, run `appcast_add.sh`, and push the appcast commit. Then install an older Sparkle build signed with the same identity on a second Mac or account and confirm it finds, downloads and installs the new release without a Gatekeeper prompt.
 

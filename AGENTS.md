@@ -1363,9 +1363,10 @@ suite rather than in whatever domain the process happens to have.
     signature and a warning, unless `CLAUDE_STATS_REQUIRE_IDENTITY=1`.
   - Updates are signed and published by `make_release.sh` and
     `scripts/appcast_add.sh` (see "Release commands"). The EdDSA private key is
-    Sparkle's own, made once by `generate_keys` into the login keychain, and
-    only `sign_update` reads it. No script, argument list, log or file of ours
-    holds it. The signing call lives in one function, `sparkle_sign`, so moving
+    Sparkle's own, made once by `generate_keys --account claude-stats` into the
+    login keychain (its own entry, not Sparkle's shared default), and only
+    `sign_update --account claude-stats` reads it. No script, argument list, log
+    or file of ours holds it. The signing call lives in one function, `sparkle_sign`, so moving
     the key later (a password manager through `sign_update --ed-key-file -`)
     changes one place. `sign_update --verify` only checks against the private
     key's own pair, so `scripts/verify_sparkle_signature.swift` checks the
