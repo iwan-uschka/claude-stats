@@ -64,13 +64,14 @@ final class CswapAccountsTests: XCTestCase {
         email: String? = "a@example.com",
         active: Bool = false,
         disabled: Bool = false,
-        managed: Bool = true,
+        managed: Bool? = nil,
         status: String? = "ok",
         usage: String? = nil,
         fetchedAt: TimeInterval? = -60,
         lastGood: TimeInterval? = nil
     ) -> String {
-        var parts = [#""active": \#(active)"#, #""disabled": \#(disabled)"#, #""managed": \#(managed)"#]
+        var parts = [#""active": \#(active)"#, #""disabled": \#(disabled)"#]
+        if let managed { parts.append(#""managed": \#(managed)"#) }
         if let number { parts.append(#""number": \#(number)"#) }
         if let alias { parts.append(#""alias": "\#(alias)""#) }
         if let email { parts.append(#""email": "\#(email)""#) }
@@ -321,6 +322,14 @@ final class CswapAccountsTests: XCTestCase {
         """
         let result = await provider(StubRunner(json: json)).currentCswapAccounts().entries
         XCTAssertEqual(result.map(\.name), ["ok@example.com"])
+    }
+
+    // breaks-if: spend's percentage is read from a key `cswap` does not send,
+    // so its own figure is replaced by `used / limit`.
+    func testSpendTakesCswapsOwnPercentage() {
+        let spend: [String: Any] = ["used": 20.87, "limit": 33.0, "currency": "EUR", "pct": 64.0]
+
+        XCTAssertEqual(CswapAccountParser.spendCredits(spend)?.percentUsed, 64)
     }
 
     // breaks-if: a row field read with a force-cast or a throwing decode makes one

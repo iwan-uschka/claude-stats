@@ -40,14 +40,14 @@ final class CswapQuotaProviderTests: XCTestCase {
         scoped: String = #"[{"pct": 0.0, "resetsAt": "2026-12-11T23:00:00+00:00", "name": "Fable"}]"#,
         fetchedAt: String = #""2026-12-10T12:58:28Z""#,
         email: String = #""a@example.com""#,
-        managed: String = "true",
+        managed: String? = nil,
         otherRows: String = ""
     ) -> String {
         """
         {"schemaVersion": 1, "futureField": {"x": 1},
          "accounts": [{"number": 1, "active": true, "disabled": false,
            "email": \(email), "organizationName": "Example GmbH",
-           "organizationUuid": "3b5960bf-0000", "isOrganization": true, "managed": \(managed),
+           "organizationUuid": "3b5960bf-0000", "isOrganization": true, \(managed.map { "\"managed\": \($0), " } ?? "")
            "usageStatus": "ok",
            "usage": {"fiveHour": \(fiveHour), "sevenDay": \(sevenDay), "scoped": \(scoped)},
            "usageFetchedAt": \(fetchedAt), "usageAgeSeconds": 89.9}\(otherRows)],
@@ -353,7 +353,7 @@ final class CswapQuotaProviderTests: XCTestCase {
     // reported as an unexpected response instead of the lowest-ranked "no
     // source".
     func testNoActiveAccountIsNoSource() async {
-        let inactive = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "managed": true, "active": false, "usage": null}]}"#
+        let inactive = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": false, "usage": null}]}"#
         let notObject = #"{"schemaVersion": 1, "accounts": ["x", 3, null]}"#
         for json in [#"{"schemaVersion": 1, "accounts": []}"#, inactive, notObject] {
             await assertThrows(.noQuotaSourceAvailable) {
@@ -380,7 +380,7 @@ final class CswapQuotaProviderTests: XCTestCase {
     // marked `active: true`, so the default account's bars show another
     // account's numbers, for example after `cswap switch`.
     func testTheActiveRowIsTheOneMarkedActiveNotTheFirst() async throws {
-        let first = #"{"number": 0, "active": false, "email": "first@example.com", "managed": true, "usage": {"fiveHour": {"pct": 99.0}}, "usageFetchedAt": "2026-12-10T12:58:28Z"}"#
+        let first = #"{"number": 0, "active": false, "email": "first@example.com", "usage": {"fiveHour": {"pct": 99.0}}, "usageFetchedAt": "2026-12-10T12:58:28Z"}"#
         let json = payload(otherRows: "").replacingOccurrences(of: #""accounts": ["#, with: #""accounts": [\#(first), "#)
         let snapshot = try await provider(StubRunner(json: json)).currentSnapshot()
 
@@ -401,20 +401,42 @@ final class CswapQuotaProviderTests: XCTestCase {
     // breaks-if: the active row is taken with `last(where:)`, so output that
     // marks two rows active shows the later one.
     func testTheFirstOfTwoActiveRowsWins() async throws {
-        let second = #", {"number": 2, "active": true, "email": "second@example.com", "managed": true, "usage": {"fiveHour": {"pct": 99.0}}, "usageFetchedAt": "2026-12-10T12:58:28Z"}"#
+        let second = #", {"number": 2, "active": true, "email": "second@example.com", "usage": {"fiveHour": {"pct": 99.0}}, "usageFetchedAt": "2026-12-10T12:58:28Z"}"#
         let snapshot = try await provider(StubRunner(json: payload(otherRows: second))).currentSnapshot()
 
         XCTAssertEqual(snapshot.fiveHour?.percentUsed, 23)
         XCTAssertEqual(snapshot.account?.email, "a@example.com")
     }
 
-    // breaks-if: the `managed == true` guard is dropped, so a usage object
+    // breaks-if: the guard goes back to requiring `managed: true`, which real
+    // `cswap list` rows never carry, so the default account's reading is
+    // always thrown away.
+    func testARowWithoutManagedIsServed() async throws {
+        // The keys of a real row, from `cswap` 0.26.0.
+        let json = #"{"schemaVersion": 1, "activeAccountNumber": 2, "accounts": [{"number": 2, "email": "a@example.com", "organizationName": "Example GmbH", "organizationUuid": "3b5960bf-0000", "isOrganization": true, "active": true, "usageStatus": "ok", "usage": {"fiveHour": {"pct": 77.0, "resetsAt": "2026-12-10T15:40:00+00:00"}}, "usageFetchedAt": "2026-12-10T12:58:28Z", "usageAgeSeconds": 92.0}]}"#
+        let snapshot = try await provider(StubRunner(json: json)).currentSnapshot()
+
+        XCTAssertEqual(snapshot.fiveHour?.percentUsed, 77)
+        XCTAssertEqual(snapshot.confidence, .cswap)
+    }
+
+    // breaks-if: only an absent `managed` is accepted, so a row that says
+    // `true` or `null` is refused.
+    func testAManagedValueOtherThanFalseIsServed() async throws {
+        for value in ["true", "null"] {
+            let snapshot = try await provider(StubRunner(json: payload(managed: value))).currentSnapshot()
+
+            XCTAssertEqual(snapshot.fiveHour?.percentUsed, 23, value)
+        }
+    }
+
+    // breaks-if: the `managed != false` guard is dropped, so a usage object
     // beside an unmanaged login would be served.
     func testUnmanagedActiveAccountIsNoSource() async {
         await assertThrows(.noQuotaSourceAvailable) {
             try await self.provider(StubRunner(json: self.payload(managed: "false"))).currentSnapshot()
         }
-        // The real unmanaged shape carries nothing but the email.
+        // A bare row, with nothing to read but the flag.
         await assertThrows(.noQuotaSourceAvailable) {
             try await self.provider(StubRunner(json: #"{"schemaVersion": 1, "accounts": [{"email": "x@example.com", "managed": false, "active": true}]}"#)).currentSnapshot()
         }
@@ -423,7 +445,7 @@ final class CswapQuotaProviderTests: XCTestCase {
     // breaks-if: every null-usage status is treated as actionable, so
     // `unavailable` surfaces as an error instead of "no source".
     func testNullUsageIsNoSourceWhenNothingCanBeDone() async {
-        let json = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": true, "managed": true, "usageStatus": "unavailable", "usage": null}]}"#
+        let json = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": true, "usageStatus": "unavailable", "usage": null}]}"#
         await assertThrows(.noQuotaSourceAvailable) {
             try await self.provider(StubRunner(json: json)).currentSnapshot()
         }
@@ -432,7 +454,7 @@ final class CswapQuotaProviderTests: XCTestCase {
     // breaks-if: the `actionableUsageStatuses` check is dropped, so
     // token_expired collapses to "no source".
     func testNullUsageWithAnActionableStatusSaysSo() async {
-        let json = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": true, "managed": true, "usageStatus": "token_expired", "usage": null}]}"#
+        let json = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": true, "usageStatus": "token_expired", "usage": null}]}"#
         let message = await assertThrowsUnexpectedQuotaResponse {
             try await self.provider(StubRunner(json: json)).currentSnapshot()
         }
@@ -443,7 +465,7 @@ final class CswapQuotaProviderTests: XCTestCase {
     // status collapses to "no source" instead of naming itself.
     func testEveryActionableStatusSaysSo() async {
         for status in ["token_expired", "relogin_required", "keychain_unavailable", "foreign_credential"] {
-            let json = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": true, "managed": true, "usageStatus": "\#(status)", "usage": null}]}"#
+            let json = #"{"schemaVersion": 1, "accounts": [{"email": "a@example.com", "active": true, "usageStatus": "\#(status)", "usage": null}]}"#
             let message = await assertThrowsUnexpectedQuotaResponse {
                 try await self.provider(StubRunner(json: json)).currentSnapshot()
             }

@@ -215,7 +215,7 @@ enum CswapAccountParser {
         else { return nil }
         let exponent = fractionDigits(ofCurrency: currency)
         let factor = pow(10, Double(exponent))
-        let percent = QuotaJSON.double(spend["percent"]) ?? used / limit * 100
+        let percent = QuotaJSON.double(spend["pct"]) ?? used / limit * 100
         // `Int(Double)` traps outside `Int`'s range, and the JSON only rules out
         // NaN and infinity. An amount that large is malformed, so the row goes.
         let maxMinor = Double(Int.max / 2)

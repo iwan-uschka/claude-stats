@@ -101,10 +101,10 @@ Two independent tiers, deliberately decoupled:
          itself and never reads `~/.claude-swap-backup/cache/usage.json`
          (internal, schema v2). Rows are read by field name (`number`,
          `alias`, `email`, `organizationName`, `organizationUuid`, `active`,
-         `managed`, `disabled`, `usageStatus`, `usage`, `usageFetchedAt`,
-         `lastGoodFetchedAt`). Those names come from the ticket, not from a
-         run against a real `cswap`, so check them against real output before
-         trusting a new release. A run is served from `cswap`'s own 180 s
+         `disabled`, `usageStatus`, `usage`, `usageFetchedAt`,
+         `lastGoodFetchedAt`). Checked against `cswap` 0.26.0: `list` rows
+         have no `managed` key (only `status` does), so never require one.
+         Test fixtures must keep the real shape. A run is served from `cswap`'s own 180 s
          cache, so polls don't spend the endpoint's rate budget. `cswap`
          already reports `usage: null` for a measurement older than its own
          5-minute trust limit; the app's 10-minute staleness gate on
@@ -127,7 +127,7 @@ Two independent tiers, deliberately decoupled:
          actor; a run still going is killed), a non-zero exit, output that
          isn't a JSON object, another `schemaVersion`, a top-level `error`
          object, no `accounts` list, no row with `active: true`, that row's
-         `managed` not `true`, `usage: null`, both windows absent or expired
+         `managed` set to `false`, `usage: null`, both windows absent or expired
          (`QuotaWindow.isLive`), or a missing or stale `usageFetchedAt`. The
          accounts call never throws: any of these, or an empty list, gives the
          single-account view. "Not installed" and "off"

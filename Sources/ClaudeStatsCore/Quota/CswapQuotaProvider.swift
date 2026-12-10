@@ -35,16 +35,20 @@ import Foundation
 /// { "schemaVersion": 1,
 ///   "accounts": [
 ///     { "number": 1, "alias": "work", "email": "…", "organizationName": "…",
-///       "organizationUuid": "…", "active": true, "managed": true, "disabled": false,
+///       "organizationUuid": "…", "active": true, "disabled": true,
 ///       "usageStatus": "ok",
 ///       "usage": {
 ///         "fiveHour": { "pct": 23.0, "resetsAt": "2026-12-10T15:40:00.258392+00:00" },
 ///         "sevenDay": { "pct": 88.0, "resetsAt": "2026-12-11T23:00:00.258412+00:00" },
 ///         "scoped": [ { "pct": 0.0, "resetsAt": "2026-12-11T23:00:00+00:00", "name": "Fable" } ],
-///         "spend": { "used": 20.87, "limit": 33.0, "currency": "EUR" } },
-///       "usageFetchedAt": "2026-12-10T12:38:28Z",
-///       "lastGoodFetchedAt": "2026-12-10T12:38:28Z" } ] }
+///         "spend": { "used": 20.87, "limit": 33.0, "pct": 63.2, "currency": "EUR" } },
+///       "usageFetchedAt": "2026-12-10T12:38:28Z" } ] }
 /// ```
+///
+/// A real row carries `alias` and `disabled` only when set, and
+/// `lastGoodFetchedAt` only beside `usage: null`. It never carries `managed`:
+/// only `cswap status` sends that. A login `cswap` doesn't manage has no row
+/// marked active.
 ///
 /// The default account's usage credits are not taken from here.
 /// ``FreshestQuotaProvider`` backfills them from `cachedUsageUtilization` as
@@ -67,7 +71,7 @@ import Foundation
 ///   `accounts` list, a top-level `error` object, or a missing or unparseable
 ///   `usageFetchedAt`:
 ///   ``ClaudeStatsError/unexpectedQuotaResponse(_:)`` naming what happened;
-/// - no `accounts` row marked active, an active account `cswap` doesn't manage,
+/// - no `accounts` row marked active, an active row saying `managed: false`,
 ///   or `usage: null` (`usageStatus` is then `token_expired`, `unavailable`,
 ///   and so on, and `cswap` also reports `unavailable` for a reading older than
 ///   its own 5-minute trust limit): ``ClaudeStatsError/noQuotaSourceAvailable``,
@@ -261,10 +265,9 @@ public struct CswapQuotaProvider: QuotaProviding {
         else {
             throw ClaudeStatsError.noQuotaSourceAvailable
         }
-        // An unmanaged login has no stored token for `cswap` to poll with, so
-        // it reports no usage. Checked on its own anyway: a `usage` object
-        // beside `managed: false` would not be this account's.
-        guard QuotaJSON.bool(active["managed"]) == true else {
+        // `list` rows carry no `managed` key, so only an explicit `false` is
+        // refused: a `usage` object beside it would not be this account's.
+        guard QuotaJSON.bool(active["managed"]) != false else {
             throw ClaudeStatsError.noQuotaSourceAvailable
         }
         guard let usage = QuotaJSON.object(active["usage"]) else {
