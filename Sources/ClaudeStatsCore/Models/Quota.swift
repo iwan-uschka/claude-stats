@@ -102,16 +102,22 @@ public enum QuotaConfidence: String, Sendable, Codable {
     /// constantly for unrelated keys.
     case cachedOfficial = "official (cached)"
 
+    /// The active account's reading from the third-party switcher `cswap`
+    /// (``CswapQuotaProvider``), which polls Anthropic's usage endpoint with
+    /// that account's own token. Seconds to a few minutes old, and the one
+    /// source whose numbers carry the account they describe.
+    case cswap = "official (cswap)"
+
     /// Full label, shown in Settings where there is room to spell it out.
     public var displayLabel: String { rawValue }
 
-    /// What the popover's source tag shows: nothing for a statusline capture
-    /// (both sources carry Anthropic's own numbers, so "official"
-    /// distinguished nothing), `cached` for the backup — the one fact worth a
-    /// word, because that reading can be an hour behind.
+    /// What the popover's source tag shows: nothing for a statusline or
+    /// `cswap` capture (every source carries Anthropic's own numbers, so
+    /// "official" distinguished nothing), `cached` for the backup — the one
+    /// fact worth a word, because that reading can be an hour behind.
     public var tagLabel: String? {
         switch self {
-        case .official: nil
+        case .official, .cswap: nil
         case .cachedOfficial: "cached"
         }
     }

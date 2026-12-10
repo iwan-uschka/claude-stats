@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- With [cswap](https://github.com/realiti4/claude-swap) installed, the quota bars read each account's live usage from it, so they stay right after an account switch (toggle and path in Settings → Quota source).
+
 ## [0.9.17] - 2026-10-22
 
 ### Fixed

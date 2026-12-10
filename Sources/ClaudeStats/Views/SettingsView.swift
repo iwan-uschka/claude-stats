@@ -199,7 +199,7 @@ struct SettingsView: View {
     private var quotaSourceSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Quota source").font(.headline)
-            Text("The statusline hook below is the app's primary quota source, updated seconds after Claude Code renders it — including the per-model and usage-credits bars. Without it, the app falls back to Claude Code's own cached reading, several minutes old.")
+            Text("The statusline hook below is the app's primary quota source, updated seconds after Claude Code renders it — including the per-model and usage-credits bars. Without it, the app falls back to Claude Code's own cached reading, several minutes old. When cswap is installed and on, its reading goes ahead of both.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -209,6 +209,8 @@ struct SettingsView: View {
                 Text(model.snapshot?.confidence.displayLabel ?? "none yet")
             }
             .font(.system(size: 12))
+
+            cswapControls
 
             hookStatusView
 
@@ -224,6 +226,43 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// The optional `cswap` source: an on/off toggle, the binary path, and a
+    /// line saying which binary is in use. The path field persists on every
+    /// keystroke and polls on Return; see `AppModel.setCswapPath(_:)`.
+    @ViewBuilder
+    private var cswapControls: some View {
+        Toggle(
+            "Use cswap for per-account quota",
+            isOn: Binding(
+                get: { model.cswapSettings.enabled },
+                set: { model.setCswapEnabled($0) }
+            )
+        )
+        Text("cswap (claude-swap) fetches each account's usage with that account's own login, so the bars stay right after you switch accounts.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if model.cswapSettings.enabled {
+            TextField(
+                "Auto-detect",
+                text: Binding(
+                    get: { model.cswapSettings.customPath ?? "" },
+                    set: { model.setCswapPath($0) }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+            .onSubmit { model.refresh(force: true) }
+        }
+        Text(AppModel.cswapStatusText(
+            settings: model.cswapSettings,
+            binary: model.cswapSettings.resolvedBinary()
+        ))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder

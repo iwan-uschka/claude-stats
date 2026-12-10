@@ -139,6 +139,9 @@ final class DisplayFormatTests: XCTestCase {
         XCTAssertEqual(DisplayFormat.sourceTag(confidence: .cachedOfficial), "cached")
         XCTAssertNil(QuotaConfidence.official.tagLabel)
         XCTAssertEqual(QuotaConfidence.cachedOfficial.tagLabel, "cached")
+        // cswap is a primary source too, so it is not named either.
+        XCTAssertNil(DisplayFormat.sourceTag(confidence: .cswap))
+        XCTAssertEqual(QuotaConfidence.cswap.displayLabel, "official (cswap)")
     }
 
     func testSourceTagReadsFromASnapshot() {

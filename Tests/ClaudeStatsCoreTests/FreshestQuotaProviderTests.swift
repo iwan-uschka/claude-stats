@@ -633,4 +633,222 @@ final class FreshestQuotaProviderTests: XCTestCase {
             XCTAssertTrue(error is ThrowingProvider.Failure, "\(error)")
         }
     }
+
+    // MARK: - cswap goes first
+
+    private func cswapSnapshot(percent: Double = 23, account: QuotaAccount? = nil) -> QuotaSnapshot {
+        var reading = snapshot(.cswap, percent: percent, capturedAgo: 60)
+        reading.account = account
+        return reading
+    }
+
+    func testASucceedingCswapReadingBeatsTheHookAndTheBackup() async throws {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(cswapSnapshot(percent: 23))),
+            statusline: StubProvider(.success(snapshot(.official, percent: 62, capturedAgo: 30))),
+            cachedState: StubProvider(.success(snapshot(.cachedOfficial, percent: 11, capturedAgo: 900))),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.confidence, .cswap)
+        XCTAssertEqual(result.fiveHour?.percentUsed, 23)
+    }
+
+    // breaks-if: a cswap failure is surfaced instead of falling through to
+    // the hook.
+    func testAFailingCswapFallsBackToTheHook() async throws {
+        for failure: ClaudeStatsError in [
+            .noQuotaSourceAvailable,
+            .unexpectedQuotaResponse("cswap status --json exited with status 1"),
+            .staleQuotaSource(snapshot: cswapSnapshot(), age: 900),
+        ] {
+            let provider = FreshestQuotaProvider(
+                cswap: StubProvider(.failure(failure)),
+                statusline: StubProvider(.success(snapshot(.official, percent: 62, capturedAgo: 30))),
+                cachedState: StubProvider(.success(snapshot(.cachedOfficial, percent: 11, capturedAgo: 900))),
+                activeAccount: StubActiveAccount(reading: .unknown)
+            )
+
+            let result = try await provider.currentSnapshot()
+
+            XCTAssertEqual(result.confidence, .official, "after \(failure)")
+            XCTAssertEqual(result.fiveHour?.percentUsed, 62)
+        }
+    }
+
+    func testAFailingCswapAndHookFallBackToTheBackup() async throws {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.failure(.unexpectedQuotaResponse("cswap reported an error: x"))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(.success(snapshot(.cachedOfficial, percent: 11, capturedAgo: 900))),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.confidence, .cachedOfficial)
+    }
+
+    /// With every source failing, cswap's error is ranked with the others':
+    /// its parse failure outranks two absences.
+    // breaks-if: `cswapError` is left out of `combined`.
+    func testCswapsErrorIsRankedWhenEverySourceFails() async {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.failure(.unexpectedQuotaResponse("cswap reports usage status token_expired"))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(.failure(.noQuotaSourceAvailable)),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        await assertThrows(.unexpectedQuotaResponse("cswap reports usage status token_expired")) {
+            try await provider.currentSnapshot()
+        }
+    }
+
+    /// A missing cswap must not change what a machine without it reports.
+    func testAnAbsentCswapLeavesTheOldErrorStanding() async {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.failure(.noQuotaSourceAvailable)),
+            statusline: StubProvider(.failure(.unexpectedQuotaResponse("hook file is garbage"))),
+            cachedState: StubProvider(.failure(.noQuotaSourceAvailable)),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        await assertThrows(.unexpectedQuotaResponse("hook file is garbage")) {
+            try await provider.currentSnapshot()
+        }
+    }
+
+    func testAStaleCswapReadingCanStillBeTheFreshestStaleOne() async {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.failure(.staleQuotaSource(snapshot: cswapSnapshot(), age: 700))),
+            statusline: StubProvider(.failure(.staleQuotaSource(snapshot: snapshot(.official, percent: 1, capturedAgo: 900), age: 900))),
+            cachedState: StubProvider(.failure(.noQuotaSourceAvailable)),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        let carried = await assertThrowsStale(age: 700) {
+            try await provider.currentSnapshot()
+        }
+        XCTAssertEqual(carried?.confidence, .cswap)
+    }
+
+    /// Credits are not in cswap's JSON, so they come from the backup, as they
+    /// do for a hook reading that lacks them.
+    func testACswapReadingForTheStateFileAccountGetsTheBackupsCredits() async throws {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(cswapSnapshot(account: exampleOrg))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(
+                .failure(.noQuotaSourceAvailable),
+                scopedWeekly: .success([QuotaScopedLimit(label: "Fable", percentUsed: 4)]),
+                usageCredits: .success(UsageCreditsReading(credits: credits, disabledReason: nil))
+            ),
+            activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.confidence, .cswap)
+        XCTAssertEqual(result.usageCredits, credits)
+        XCTAssertEqual(result.scopedWeekly.map(\.label), ["Fable"])
+    }
+
+    func testCswapsOwnScopedRowsAreNotOverwritten() async throws {
+        var reading = cswapSnapshot(account: exampleOrg)
+        reading.scopedWeekly = [QuotaScopedLimit(label: "Opus", percentUsed: 9)]
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(reading)),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(
+                .failure(.noQuotaSourceAvailable),
+                scopedWeekly: .success([QuotaScopedLimit(label: "Fable", percentUsed: 4)]),
+                usageCredits: .success(.unavailable)
+            ),
+            activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.scopedWeekly.map(\.label), ["Opus"])
+    }
+
+    // breaks-if: `backfillBelongs(to:)` always answers true, grafting the
+    // state file login's credits onto another account's cswap reading.
+    func testACswapReadingForAnotherAccountGetsNoBackfill() async throws {
+        let cswapAccount = QuotaAccount(uuid: "cswap:b@example.com", email: "b@example.com")
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(cswapSnapshot(account: cswapAccount))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(
+                .failure(.noQuotaSourceAvailable),
+                scopedWeekly: .success([QuotaScopedLimit(label: "Fable", percentUsed: 4)]),
+                usageCredits: .success(UsageCreditsReading(credits: credits, disabledReason: nil))
+            ),
+            activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.account, cswapAccount)
+        XCTAssertNil(result.usageCredits)
+        XCTAssertEqual(result.scopedWeekly, [])
+    }
+
+    func testAStaleCswapReadingForAnotherAccountGetsNoBackfillEither() async {
+        let cswapAccount = QuotaAccount(uuid: "cswap:b@example.com", email: "b@example.com")
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.failure(.staleQuotaSource(snapshot: cswapSnapshot(account: cswapAccount), age: 700))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(
+                .failure(.noQuotaSourceAvailable),
+                usageCredits: .success(UsageCreditsReading(credits: credits, disabledReason: nil))
+            ),
+            activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
+        )
+
+        let carried = await assertThrowsStale(age: 700) {
+            try await provider.currentSnapshot()
+        }
+        XCTAssertNil(carried?.usageCredits)
+    }
+
+    /// The switch detection in `AppModel` reads the state file, never cswap.
+    func testCurrentAccountStillComesFromTheStateFileWithCswapWired() async {
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(cswapSnapshot(account: QuotaAccount(uuid: "cswap:b@example.com")))),
+            statusline: StubProvider(.failure(.noQuotaSourceAvailable)),
+            cachedState: StubProvider(.failure(.noQuotaSourceAvailable)),
+            activeAccount: StubActiveAccount(reading: ActiveAccountReading(account: exampleOrg))
+        )
+
+        let account = await provider.currentAccount()
+        XCTAssertEqual(account, exampleOrg)
+    }
+
+    /// End to end through the real parser: a cswap run that fails its parse
+    /// leaves the passive ladder serving.
+    func testARealCswapProviderWithGarbageOutputFallsBack() async throws {
+        struct GarbageRunner: CswapProcessRunning {
+            func run(executable: URL, arguments: [String], timeout: TimeInterval) async throws -> CswapProcessOutput {
+                CswapProcessOutput(exitStatus: 0, standardOutput: Data("not json".utf8))
+            }
+        }
+        let provider = FreshestQuotaProvider(
+            cswap: CswapQuotaProvider(
+                settings: { CswapSettings() },
+                runner: GarbageRunner(),
+                locate: { _ in URL(fileURLWithPath: "/opt/test/cswap") }
+            ),
+            statusline: StubProvider(.success(snapshot(.official, percent: 62, capturedAgo: 30))),
+            cachedState: StubProvider(.failure(.noQuotaSourceAvailable)),
+            activeAccount: StubActiveAccount(reading: .unknown)
+        )
+
+        let result = try await provider.currentSnapshot()
+
+        XCTAssertEqual(result.confidence, .official)
+    }
 }

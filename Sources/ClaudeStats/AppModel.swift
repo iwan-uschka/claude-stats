@@ -192,7 +192,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var defaultDisplayRange: DefaultDisplayRange
     private static let defaultDisplayRangeDefaultsKey = "de.bitgrip.claude-stats.defaultDisplayRange"
 
-    /// Where both preferences are read and written. Injected so a test can
+    /// Whether to use the optional `cswap` quota source, and where its binary
+    /// is (see ``CswapSettings``). Stored in the same ``defaults`` domain the
+    /// app's ``CswapQuotaProvider`` reads on every poll, so a change here is
+    /// picked up by the next poll without rebuilding the provider.
+    @Published private(set) var cswapSettings: CswapSettings
+
+    /// Where every preference is read and written. Injected so a test can
     /// exercise persistence in its own suite instead of writing into whatever
     /// domain the process happens to have.
     private let defaults: UserDefaults
@@ -227,6 +233,36 @@ final class AppModel: ObservableObject {
         // thirty-day window the popover has always opened on.
         self.defaultDisplayRange = defaults.string(forKey: Self.defaultDisplayRangeDefaultsKey)
             .flatMap(DefaultDisplayRange.init(rawValue:)) ?? .last30Days
+
+        self.cswapSettings = CswapSettings.load(from: defaults)
+    }
+
+    /// Turns the `cswap` source on or off, persists it, and polls straight
+    /// away so the bars show the change rather than waiting for the throttle.
+    func setCswapEnabled(_ enabled: Bool) {
+        cswapSettings.enabled = enabled
+        cswapSettings.save(to: defaults)
+        refresh(force: true)
+    }
+
+    /// Persists the typed binary path. No poll here: Settings calls this on
+    /// every keystroke, and a half-typed path is not worth running. The
+    /// field's submit action polls instead.
+    func setCswapPath(_ path: String) {
+        cswapSettings.customPath = path
+        cswapSettings.save(to: defaults)
+    }
+
+    /// The status line under the `cswap` controls in Settings. `binary` is
+    /// what ``CswapSettings/resolvedBinary(homeDirectory:isExecutable:)``
+    /// found for `settings`; passed in so a test needn't probe the disk.
+    static func cswapStatusText(settings: CswapSettings, binary: URL?) -> String {
+        guard settings.enabled else { return "Off. The bars use the statusline hook and Claude Code's cache." }
+        if let binary { return "Using \(binary.path)" }
+        if let custom = settings.trimmedCustomPath { return "No executable cswap at \(custom)." }
+        return "cswap not found in "
+            + ListFormatter.localizedString(byJoining: CswapSettings.defaultCandidatePaths)
+            + "."
     }
 
     /// Persists the new cadence immediately so it survives the next launch,
@@ -570,9 +606,18 @@ final class AppModel: ObservableObject {
                 // says nothing about whether the hook this ladder is waiting
                 // on has rendered yet. Keep retrying until the statusline
                 // source wins the freshness comparison.
-                if self.quotaError == nil, self.snapshot?.confidence == .official { return }
+                if Self.retryLadderIsDone(quotaError: self.quotaError, snapshot: self.snapshot) { return }
             }
         }
+    }
+
+    /// Whether ``pollAfterInstall()`` can stop: a poll succeeded with a
+    /// reading from a source the ladder isn't waiting to be replaced. The
+    /// backup (`.cachedOfficial`) doesn't count. A `cswap` reading does: it is
+    /// primary over the hook, so no statusline render could replace it.
+    static func retryLadderIsDone(quotaError: String?, snapshot: QuotaSnapshot?) -> Bool {
+        guard quotaError == nil, let confidence = snapshot?.confidence else { return false }
+        return confidence != .cachedOfficial
     }
 
     /// The quota block's own section title — the counterpart of the literal

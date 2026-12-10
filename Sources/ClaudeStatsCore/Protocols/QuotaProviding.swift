@@ -2,13 +2,15 @@ import Foundation
 
 /// Source of live account-wide quota percentages (tier 2 of the data layer).
 ///
-/// Two real implementations, both reporting Anthropic's own numbers:
+/// Three real implementations, all reporting Anthropic's own numbers:
+/// ``CswapQuotaProvider`` (the third-party switcher's `status --json`;
+/// `.cswap`, optional, and the primary whenever it is installed and answers),
 /// ``StatuslineCacheReader`` (our `statusLine` hook's disk cache; `.official`,
-/// opt-in, and the primary) and ``CachedUtilizationReader`` (Claude Code's own
-/// cached blob in `~/.claude.json`; `.cachedOfficial`, needs no setup, and the
-/// backup for machines where the hook isn't installed or has gone quiet).
-/// ``FreshestQuotaProvider`` composes them and is what the app actually wires
-/// up.
+/// opt-in, and the primary without `cswap`) and ``CachedUtilizationReader``
+/// (Claude Code's own cached blob in `~/.claude.json`; `.cachedOfficial`, needs
+/// no setup, and the backup for machines where the hook isn't installed or has
+/// gone quiet). ``FreshestQuotaProvider`` composes them and is what the app
+/// actually wires up.
 ///
 /// `async` because the real implementations do file I/O.
 public protocol QuotaProviding: Sendable {
@@ -327,6 +329,8 @@ extension ClaudeStatsError: LocalizedError {
                 return "Quota data is stale (hasn't reported in \(ageText)). Open a terminal running Claude Code to refresh it."
             case .cachedOfficial:
                 return "Quota data is stale (hasn't reported in \(ageText)). Claude Code hasn't refreshed its own usage cache yet — this isn't triggered by having a terminal open, and can take a while."
+            case .cswap:
+                return "Quota data is stale (cswap last fetched usage \(ageText) ago). Run `cswap status` in a terminal to see why it can't refresh."
             }
         case .unexpectedQuotaResponse(let message):
             return "Quota source returned something unexpected: \(message)"

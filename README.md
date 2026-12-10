@@ -60,18 +60,29 @@ wrapped, not replaced). **Remove** reverts it. Prefer doing it yourself?
 **Reveal Script in Finder** and follow the header comment. With the hook
 installed and freshly fired, the `cached` tag disappears.
 
-The statusline hook is the primary source and wins whenever it has a fresh
-reading; Claude Code's cached reading is the backup, used only when the hook is
-missing, failing, or stale. So one of them being quiet is invisible. There is
-no estimate fallback: with neither reporting, the popover shows an error rather
+**Optional: cswap for per-account numbers.** If you switch between Anthropic
+accounts with [cswap](https://github.com/realiti4/claude-swap), the app reads
+the active account's quota from `cswap status --json`. cswap fetches each
+account's usage with that account's own login, so the bars are right straight
+after a switch, when the two sources above can still show the previous
+account's numbers for a while. The app looks for `cswap` in `~/.local/bin`,
+`/opt/homebrew/bin` and `/usr/local/bin` and uses it when found. **Settings →
+Quota source** has a toggle to turn it off and a field for a different path.
+Usage credits still come from Claude Code's cached reading.
+
+When cswap is installed and answers, it is the primary source. Otherwise the
+statusline hook is primary and wins whenever it has a fresh reading, and Claude
+Code's cached reading is the backup, used only when the hook is missing,
+failing, or stale. So any one of them being quiet is invisible. There is
+no estimate fallback: with none reporting, the popover shows an error rather
 than a guessed number, and a real-but-old reading stays on screen with a
 terracotta staleness warning. Token counts and cost (from local log parsing) work
 regardless.
 
 This tier is account-wide — it reflects usage from other machines/containers
-on the same Anthropic account automatically. Which account that is comes from
-Claude Code's own `~/.claude.json`, so switching the global login switches the
-bars with it; no third-party account switcher is involved.
+on the same Anthropic account automatically. Without cswap, which account that
+is comes from Claude Code's own `~/.claude.json`, so switching the global login
+switches the bars with it.
 
 ## Building a release app
 

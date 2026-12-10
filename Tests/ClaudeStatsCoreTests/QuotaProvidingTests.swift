@@ -24,6 +24,13 @@ final class QuotaProvidingTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, "Quota data is stale (hasn't reported in \(DisplayFormat.duration(601))). Claude Code hasn't refreshed its own usage cache yet — this isn't triggered by having a terminal open, and can take a while.")
     }
 
+    /// Neither a terminal nor Claude Code's cache refreshes cswap's reading;
+    /// the advice points at cswap itself.
+    func testStaleQuotaSourceErrorDescriptionForCswapPointsAtCswap() {
+        let error = ClaudeStatsError.staleQuotaSource(snapshot: staleSnapshot(.cswap), age: 601)
+        XCTAssertEqual(error.errorDescription, "Quota data is stale (cswap last fetched usage \(DisplayFormat.duration(601)) ago). Run `cswap status` in a terminal to see why it can't refresh.")
+    }
+
     /// `currentUsageCredits()`'s default implementation just reads the
     /// snapshot's credits fields off ``QuotaProviding/currentSnapshot()`` — the
     /// path every conformer without its own staleness gate to bypass takes.

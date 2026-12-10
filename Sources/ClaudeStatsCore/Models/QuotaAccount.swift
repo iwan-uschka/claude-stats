@@ -19,9 +19,13 @@ import Foundation
 /// statusline cache file by the helper script as it writes it (see
 /// ``StatuslineCacheReader`` and `claude-stats-statusline-cache.sh`).
 ///
-/// Deliberately **not** taken from any third-party account switcher. The
-/// readings have to come from Claude Code's own files, or the app would be
-/// correct only on machines running whatever tool we picked.
+/// For the two passive sources it is deliberately **not** taken from any
+/// third-party account switcher: those readings have to be labelled from
+/// Claude Code's own files, or the app would be correct only on machines
+/// running whatever tool we picked. The optional ``CswapQuotaProvider`` is the
+/// exception. Its reading names its own account, which takes on the state
+/// file's account when the two describe the same login and otherwise gets a
+/// synthetic `cswap:` uuid (see there).
 ///
 /// Every field but ``uuid`` is optional: this is another program's private
 /// state, and a reading whose account is only half-described is still a reading

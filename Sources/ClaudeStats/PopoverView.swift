@@ -176,7 +176,7 @@ struct PopoverView: View {
             Text(model.quotaSectionTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help(accountHelp(for: model.snapshot))
+                .help(Self.accountHelp(for: model.snapshot))
             Spacer(minLength: PopoverMetrics.rowSpacing)
             if let snapshot = model.snapshot {
                 sourceTagLine(for: snapshot)
@@ -330,10 +330,15 @@ struct PopoverView: View {
     /// row to hang it on, the source tag is usually absent, and it must not
     /// become an error line — "credits are off" is a normal configuration,
     /// not a fault.
-    private func accountHelp(for snapshot: QuotaSnapshot?) -> String {
-        var text = snapshot?.account != nil
-            ? "Anthropic account these quota numbers belong to, as Claude Code's own state file names it."
-            : "Claude Code's cache file for this account doesn't record which account it is."
+    static func accountHelp(for snapshot: QuotaSnapshot?) -> String {
+        var text: String
+        if snapshot?.account == nil {
+            text = "Claude Code's cache file for this account doesn't record which account it is."
+        } else if snapshot?.confidence == .cswap {
+            text = "Anthropic account these quota numbers belong to, as cswap reports it."
+        } else {
+            text = "Anthropic account these quota numbers belong to, as Claude Code's own state file names it."
+        }
         if let snapshot, snapshot.usageCredits == nil, let reason = snapshot.usageCreditsDisabledReason {
             text += " Usage credits aren't being reported for this account: \(reason)"
         }
