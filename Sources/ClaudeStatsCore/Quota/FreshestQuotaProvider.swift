@@ -273,6 +273,12 @@ public struct FreshestQuotaProvider: QuotaProviding {
         activeAccount.readActiveAccount().account
     }
 
+    /// The accounts `cswap` lists, or none when it isn't wired up. Never
+    /// reads the passive sources: they only know the login Claude Code is on.
+    public func currentCswapAccounts() async -> CswapAccountsReading {
+        await cswap?.currentCswapAccounts() ?? .unavailable
+    }
+
     /// Clears the statusline cache only — the per-session directory plus the
     /// legacy single file.
     ///

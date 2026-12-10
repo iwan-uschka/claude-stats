@@ -245,7 +245,7 @@ final class PopoverChartAlignmentTests: XCTestCase {
         // fixture built out of one would pin nothing. Measured on this one,
         // removing the seam strokes puts 341 pixels below the palest band.
         let now = Date(timeIntervalSince1970: 1_756_600_000)
-        let popover = PopoverView(model: .previewShowcase(now: now), clock: PopoverClock(now: now))
+        let popover = PopoverView(model: .previewShowcaseSingleAccount(now: now), clock: PopoverClock(now: now))
             .background(Self.darkCard)
         let bitmap = try PopoverPixels.render(
             popover,

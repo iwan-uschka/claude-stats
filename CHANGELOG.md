@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- With cswap installed, the popover shows every cswap account, in two columns once two accounts have a reading, and the default login is marked.
+
 ## [0.9.19] - 2026-12-10
 
 ### Changed

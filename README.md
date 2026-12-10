@@ -10,7 +10,7 @@ any), filled bottom-up. Click it for the popover:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-popover-dark.png">
-  <img alt="Menu bar glyph and the popover below it, showing the signed-in account's 5-hour/7-day quota, a scoped weekly limit, usage credits, and two matching 30-day blocks: a stacked chart of tokens by source and one of estimated cost by model, each over a table of that window's tokens and spend per band with a total" src="assets/screenshot-popover-light.png" width="420">
+  <img alt="Menu bar glyph and the popover below it, showing two accounts' 5-hour/7-day quota, a scoped weekly limit and usage credits in the left column, and two matching 30-day blocks in the right column: a stacked chart of tokens by source and one of estimated cost by model, each over a table of that window's tokens and spend per band with a total" src="assets/screenshot-popover-light.png" width="640">
 </picture>
 
 ## Download
@@ -62,10 +62,14 @@ installed and freshly fired, the `cached` tag disappears.
 
 **Optional: cswap for per-account numbers.** If you switch between Anthropic
 accounts with [cswap](https://github.com/realiti4/claude-swap), the app reads
-the active account's quota from `cswap status --json`. cswap fetches each
-account's usage with that account's own login, so the bars are right straight
-after a switch, when the two sources above can still show the previous
-account's numbers for a while. The app looks for `cswap` in `~/.local/bin`,
+every account's quota from `cswap list --json`. cswap fetches each account's
+usage with that account's own login, so the bars are right straight after a
+switch, when the two sources above can still show the previous account's
+numbers for a while. The popover shows one block per account, in two columns
+once two accounts have a reading. An account with no recent reading, a login
+that expired, or an API key shrinks to a single dimmed line. The account Claude
+Code is logged in to is marked `default`, and the menu bar glyph follows it.
+`cswap list` can renew an expired token of an account that is not the default. The app looks for `cswap` in `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin` and uses it when found. **Settings →
 Quota source** has a toggle to turn it off and a field for a different path.
 Usage credits still come from Claude Code's cached reading.

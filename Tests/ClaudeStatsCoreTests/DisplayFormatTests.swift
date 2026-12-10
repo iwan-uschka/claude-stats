@@ -534,3 +534,54 @@ final class DisplayFormatTests: XCTestCase {
         XCTAssertEqual(DisplayFormat.tokenAxisLabels([]), [])
     }
 }
+
+// MARK: - Other accounts' lines
+
+final class DisplayFormatAccountLineTests: XCTestCase {
+    private let locale = Locale(identifier: "en_US")
+    private let zone = TimeZone(identifier: "UTC")!
+
+    private func line(_ reason: CswapAccountEntry.DimmedReason) -> String {
+        DisplayFormat.dimmedAccountLine(name: "work", reason: reason, locale: locale, timeZone: zone)
+    }
+
+    func testNoRecentReadingNamesTheDateOfTheLastOneWhenKnown() {
+        // 2026-12-08T09:00:00Z
+        let date = Date(timeIntervalSince1970: 1_796_720_400)
+        XCTAssertEqual(line(.noRecentReading(lastReadingAt: date)), "work · no reading since Dec 8")
+        XCTAssertEqual(line(.noRecentReading(lastReadingAt: nil)), "work · no recent reading")
+    }
+
+    func testTheDateIsInTheGivenTimeZone() {
+        // 2026-12-08T23:30:00Z is already Dec 9 in Berlin.
+        let date = Date(timeIntervalSince1970: 1_796_772_600)
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        XCTAssertEqual(
+            DisplayFormat.dimmedAccountLine(
+                name: "work", reason: .noRecentReading(lastReadingAt: date), locale: locale, timeZone: berlin),
+            "work · no reading since Dec 9")
+    }
+
+    func testReloginAndApiKeyLines() {
+        XCTAssertEqual(line(.reloginRequired), "work · log in again")
+        XCTAssertEqual(line(.apiKey), "work · API key, no subscription quota")
+    }
+
+    func testNoReadingCaption() {
+        let now = Date(timeIntervalSince1970: 1_796_907_600)
+        XCTAssertEqual(DisplayFormat.noReadingCaption(lastReadingAt: nil, now: now), "no reading now")
+        XCTAssertEqual(
+            DisplayFormat.noReadingCaption(lastReadingAt: now.addingTimeInterval(-3 * 3600), now: now),
+            "no reading now, last good one 3h ago")
+        // Under a minute, and a reading dated ahead of the clock, are both "just now".
+        XCTAssertEqual(
+            DisplayFormat.noReadingCaption(lastReadingAt: now.addingTimeInterval(-59), now: now),
+            "no reading now, last good one just now")
+        XCTAssertEqual(
+            DisplayFormat.noReadingCaption(lastReadingAt: now.addingTimeInterval(30), now: now),
+            "no reading now, last good one just now")
+        XCTAssertEqual(
+            DisplayFormat.noReadingCaption(lastReadingAt: now.addingTimeInterval(-60), now: now),
+            "no reading now, last good one 1m ago")
+    }
+}

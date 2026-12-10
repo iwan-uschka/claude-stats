@@ -78,6 +78,45 @@ public enum DisplayFormat {
         confidence.tagLabel
     }
 
+    // MARK: - Other accounts
+
+    /// The one dimmed line an account without a block gets: its name, then why
+    /// there is nothing to draw. `Work · no reading since Dec 8`,
+    /// `Work · log in again`.
+    ///
+    /// The date is the last good reading's, in the reader's own locale and
+    /// time zone, and left out when cswap never had one.
+    public static func dimmedAccountLine(
+        name: String,
+        reason: CswapAccountEntry.DimmedReason,
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
+        let detail: String
+        switch reason {
+        case .noRecentReading(let lastReadingAt?):
+            let style = Date.FormatStyle(locale: locale, timeZone: timeZone).month(.abbreviated).day()
+            detail = "no reading since \(lastReadingAt.formatted(style))"
+        case .noRecentReading(nil):
+            detail = "no recent reading"
+        case .reloginRequired:
+            detail = "log in again"
+        case .apiKey:
+            detail = "API key, no subscription quota"
+        }
+        return "\(name) · \(detail)"
+    }
+
+    /// The caption under a block that has no reading right now: `no reading
+    /// now, last good one 3h ago`, or just `no reading now` when cswap gave no
+    /// time. Never negative: a last reading dated ahead of `now` is "just now".
+    public static func noReadingCaption(lastReadingAt: Date?, now: Date) -> String {
+        guard let lastReadingAt else { return "no reading now" }
+        let age = now.timeIntervalSince(lastReadingAt)
+        guard age >= 60 else { return "no reading now, last good one just now" }
+        return "no reading now, last good one \(duration(age)) ago"
+    }
+
     // MARK: - Numbers
 
     /// Compact token count: `2.1G`, `2.1M`, `640.0k`, `840`. Always one
