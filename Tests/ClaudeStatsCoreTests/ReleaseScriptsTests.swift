@@ -158,12 +158,14 @@ final class ReleaseScriptsTests: XCTestCase {
     private func makeRepo() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: repo.appendingPathComponent("Resources"), withIntermediateDirectories: true)
-        for file in ["make_release.sh", ".gitignore", "appcast.xml"] {
+        for file in ["make_release.sh", ".gitignore"] {
             try fm.copyItem(
                 at: Self.repoRoot.appendingPathComponent(file), to: repo.appendingPathComponent(file))
         }
         try fm.copyItem(
             at: Self.repoRoot.appendingPathComponent("scripts"), to: repo.appendingPathComponent("scripts"))
+        // Not a copy of the committed appcast.xml, which gains an item per release.
+        try Data((feed([]) + "\n").utf8).write(to: repo.appendingPathComponent("appcast.xml"))
         try writeFake("make_app.sh", body: "", in: repo)
         try Data(Self.makeAppStub.utf8).write(to: repo.appendingPathComponent("make_app.sh"))
         try Data((publicKeyText + "\n").utf8).write(to: repo.appendingPathComponent("Resources/SparklePublicKey.txt"))
@@ -350,31 +352,43 @@ final class ReleaseScriptsTests: XCTestCase {
 
     // MARK: - The committed appcast.xml
 
-    func testTheCommittedAppcastIsAnEmptyRSSFeedWithTheSparkleNamespace() throws {
-        let text = try String(contentsOf: Self.repoRoot.appendingPathComponent("appcast.xml"), encoding: .utf8)
+    private func committedAppcast() throws -> String {
+        try String(contentsOf: Self.repoRoot.appendingPathComponent("appcast.xml"), encoding: .utf8)
+    }
+
+    /// `text` without the lines of its `<item>` elements.
+    private func withoutItems(_ text: String) -> String {
+        var inItem = false
+        return text.components(separatedBy: "\n").filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "<item>" { inItem = true }
+            defer { if trimmed == "</item>" { inItem = false } }
+            return !inItem
+        }.joined(separator: "\n")
+    }
+
+    func testTheCommittedAppcastIsAnRSSFeedWithTheSparkleNamespace() throws {
+        let text = try committedAppcast()
 
         XCTAssertTrue(try wellFormed(text))
         XCTAssertTrue(text.contains("<rss version=\"2.0\""), text)
         XCTAssertTrue(text.contains("xmlns:sparkle=\"http://www.andymatuschak.org/xml-namespaces/sparkle\""), text)
         XCTAssertTrue(text.contains("<title>Claude Stats</title>"), text)
-        XCTAssertFalse(text.contains("<item"), text)
     }
 
     // breaks-if: the empty feed text inside appcast_add.sh and the committed
-    // appcast.xml drift apart, so a first run without the file starts from a
-    // different feed than the committed one.
+    // appcast.xml drift apart outside its items, so a first run without the
+    // file starts from a different feed than the committed one.
     func testAMissingAppcastStartsFromTheCommittedText() throws {
         try writeItem(item())
-        let committed = try appcastAdd()
-        XCTAssertEqual(committed.status, 0, committed.output)
-        let withFile = try read("appcast.xml")
-        try git("checkout", "-q", "--", "appcast.xml")
         try FileManager.default.removeItem(at: repo.appendingPathComponent("appcast.xml"))
 
-        let fromScratch = try appcastAdd()
+        let result = try appcastAdd()
 
-        XCTAssertEqual(fromScratch.status, 0, fromScratch.output)
-        XCTAssertEqual(try read("appcast.xml"), withFile)
+        XCTAssertEqual(result.status, 0, result.output)
+        let created = try read("appcast.xml")
+        XCTAssertTrue(created.contains("<sparkle:version>1.2.3</sparkle:version>"), created)
+        XCTAssertEqual(withoutItems(created), withoutItems(try committedAppcast()))
     }
 
     // MARK: - make_release.sh: checks before the first change

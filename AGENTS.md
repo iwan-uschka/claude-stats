@@ -500,6 +500,37 @@ Two independent tiers, deliberately decoupled:
      events for recent ones, exactly the two-halves split
      `modelUsage(last24h: false)` already uses. The halves never overlap,
      because the fold moves events rather than copying them.
+   - **One reply counts once, across the whole corpus.** Claude Code can write
+     one assistant reply as several JSONL lines (one per content block), each
+     repeating the same `message.usage`, and a resumed or forked session copies
+     lines into a new file. On a real corpus that made token totals 2.08 times
+     and output tokens 2.36 times too high. A reply is identified by
+     `message.id` together with `requestId` (`ReplyKey`, a 64-bit hash stored
+     on `UsageEvent.replyKey`).
+     - A line without `message.id` has no key and is counted as before. A
+       missing `requestId` is part of the key: copies that both lack one are
+       one reply, a copy with one is another. The earliest copy by timestamp is
+       counted; equal timestamps go to the path that sorts first (the first
+       line, inside one file).
+     - `SessionLogParser` collapses copies inside a file, and
+       `parseAllSessions` across files. `SessionCorpusIndex` does it across
+       files before anything is folded: `best` holds the earliest copy of every
+       reply, `others` the remaining copies of replies several files carry, and
+       each file keeps the copies it lost in `shadowed`, whole and never
+       folded. Only the file holding the best copy counts a reply. When that
+       copy goes away (file deleted or rewritten) the next one moves out of
+       its file's `shadowed` into that file's totals. When a new earlier copy
+       displaces a copy that was already folded, the old file is parsed again,
+       because a folded total can't be subtracted from.
+     - Any sequence of incremental rebuilds must give the totals of a fresh
+       parse. `ReplyDeduplicationTests` checks that against random sequences,
+       so a change to the index must keep it green.
+     - The registry costs about 16 bytes per reply in the file's own list plus
+       a dictionary slot of about 24 bytes, for every reply in the corpus,
+       folded or not.
+     - Anything that persists parsed results between launches must version
+       them so results parsed before this rule are not reused: they hold every
+       line as its own event.
    - Both accumulations are filled in one pass, so neither costs extra I/O;
      the parse already happens. `HistoricalModelUsage` stays alongside the
      cells rather than being derived from them because it carries a
@@ -1503,8 +1534,8 @@ suite rather than in whatever domain the process happens to have.
   `</channel>` line to insert before; the same item again changes nothing and
   exits 0. It writes a temporary file next to `appcast.xml`, validates it, moves
   it over, and prints the `git commit` and `git push` to run. A missing
-  `appcast.xml` starts from the same empty feed text as the committed file
-  (a test keeps them equal).
+  `appcast.xml` starts from an empty feed text (a test keeps it equal to the
+  committed file without its items).
 - `bash scripts/make_icon.sh` regenerates the `AppIcon.appiconset` PNGs
   (16/32/64/128/256/512/1024) from `scripts/make_icon.swift`'s own drawing
   code (three generic rounded bars, no Claude branding; deliberate, since a
