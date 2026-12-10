@@ -1361,9 +1361,22 @@ suite rather than in whatever domain the process happens to have.
     It returns the certificate's hash, so an old expired certificate of the
     same name cannot make `codesign` ambiguous. No identity means an ad-hoc
     signature and a warning, unless `CLAUDE_STATS_REQUIRE_IDENTITY=1`.
-  - Signing the update archive with the Sparkle EdDSA key and publishing
-    `appcast.xml` are not part of `make_app.sh` or `make_release.sh` yet. Until
-    they exist, a build checks for updates, gets a 404 for the feed and logs it.
+  - Updates are signed and published by `make_release.sh` and
+    `scripts/appcast_add.sh` (see "Release commands"). The EdDSA private key is
+    Sparkle's own, made once by `generate_keys --account claude-stats` into the
+    login keychain (its own entry, not Sparkle's shared default), and only
+    `sign_update --account claude-stats` reads it. No script, argument list, log
+    or file of ours holds it. The signing call lives in one function, `sparkle_sign`, so moving
+    the key later (a password manager through `sign_update --ed-key-file -`)
+    changes one place. `sign_update --verify` only checks against the private
+    key's own pair, so `scripts/verify_sparkle_signature.swift` checks the
+    signature against `Resources/SparklePublicKey.txt` (made once from
+    `generate_keys`' printed public key and committed; until it exists,
+    `make_release.sh` refuses to run) with CryptoKit, as the app does.
+    `ReleaseScriptsTests` runs all of it against fakes in a throwaway
+    repository; agents never run `generate_keys`,
+    `sign_update` with a real key, `make_release.sh` or `appcast_add.sh` against
+    the real repo.
 - `assets/claude-mark.svg` is the source for both the status-item glyph and
   the generated `AppIcon.appiconset`. Regenerate PNG sizes from it rather
   than hand-drawing a new mark.
@@ -1374,11 +1387,36 @@ suite rather than in whatever domain the process happens to have.
   `ClaudeStats.app`, runs `actool` over
   `Sources/ClaudeStats/Assets.xcassets`, writes `Info.plist`, embeds Sparkle, signs.
   Omit the version to take the newest released one from `CHANGELOG.md`.
-- `bash make_release.sh <x.y.z>` stamps `[Unreleased]` in `CHANGELOG.md`,
-  calls `make_app.sh` with `CLAUDE_STATS_REQUIRE_IDENTITY=1`, zips with a
-  SHA-256 sidecar, prints the `gh release create` command. Refuses to run on a
-  dirty tree, an existing tag, a non-semver version, or an empty
-  `[Unreleased]`, and fails without the "Claude Stats Signing" certificate.
+- `bash make_release.sh <x.y.z>` first refuses a dirty tree, a checkout not
+  on `main`, an existing tag, a non-semver version, an empty `[Unreleased]`,
+  a missing or malformed `Resources/SparklePublicKey.txt` (both scripts read
+  `CLAUDE_STATS_SPARKLE_KEY_FILE` instead when set), a missing "Claude Stats Signing"
+  certificate, a missing `sign_update` (`CLAUDE_STATS_SIGN_UPDATE`, then
+  `.build/artifacts/sparkle/Sparkle/bin/`, then `PATH`) and a version not
+  higher than the newest `appcast.xml` item. Nothing has changed at that point.
+  Then it stamps `[Unreleased]`, commits `Release x.y.z` and tags `vx.y.z` (the
+  appcast `pubDate` is that commit's committer date), calls `make_app.sh` with
+  `CLAUDE_STATS_REQUIRE_IDENTITY=1`, checks the built `CFBundleVersion` (numeric
+  and higher than the feed), `CFBundleShortVersionString`,
+  `LSMinimumSystemVersion` (the item's `minimumSystemVersion`) and
+  `SUPublicEDKey` (equal to the key file), zips with a SHA-256 sidecar, signs
+  the zip, checks the signature is 88 characters of base64 and verifies it against the key file,
+  and writes `build/ClaudeStats-vX.Y.Z-appcast-item.xml` (checked by `xmllint`;
+  the description is the CHANGELOG section as HTML, from
+  `scripts/changelog_html.sh`). Any failure after the commit removes the commit
+  and tag and restores `CHANGELOG.md`. It prints `git push`, the
+  `gh release create` command and the appcast step.
+- `bash scripts/appcast_add.sh vX.Y.Z` runs after the GitHub release exists. It
+  puts the item first in `appcast.xml`, the feed the app reads from `main`.
+  It refuses a checkout not on `main`, a missing item file, a malformed
+  `appcast.xml` or item, an item whose version differs from the tag, a
+  non-numeric build number, a build not higher than the newest item, a
+  differing item of the same build and a feed with no `<item>` or
+  `</channel>` line to insert before; the same item again changes nothing and
+  exits 0. It writes a temporary file next to `appcast.xml`, validates it, moves
+  it over, and prints the `git commit` and `git push` to run. A missing
+  `appcast.xml` starts from the same empty feed text as the committed file
+  (a test keeps them equal).
 - `bash scripts/make_icon.sh` regenerates the `AppIcon.appiconset` PNGs
   (16/32/64/128/256/512/1024) from `scripts/make_icon.swift`'s own drawing
   code (three generic rounded bars, no Claude branding; deliberate, since a

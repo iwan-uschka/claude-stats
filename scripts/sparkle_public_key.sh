@@ -1,6 +1,6 @@
 #!/bin/bash
 # Reads the Sparkle EdDSA public key from the file given as $1 (one line of
-# base64). Shared by make_app.sh and, later, the release script.
+# base64). Shared by make_app.sh and make_release.sh.
 #
 #   exit 0  the key is valid, printed on stdout
 #   exit 2  the file is missing or holds only whitespace; nothing on stdout
