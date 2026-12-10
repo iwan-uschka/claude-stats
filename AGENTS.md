@@ -1415,8 +1415,8 @@ suite rather than in whatever domain the process happens to have.
   `</channel>` line to insert before; the same item again changes nothing and
   exits 0. It writes a temporary file next to `appcast.xml`, validates it, moves
   it over, and prints the `git commit` and `git push` to run. A missing
-  `appcast.xml` starts from the same empty feed text as the committed file
-  (a test keeps them equal).
+  `appcast.xml` starts from an empty feed text (a test keeps it equal to the
+  committed file without its items).
 - `bash scripts/make_icon.sh` regenerates the `AppIcon.appiconset` PNGs
   (16/32/64/128/256/512/1024) from `scripts/make_icon.swift`'s own drawing
   code (three generic rounded bars, no Claude branding; deliberate, since a

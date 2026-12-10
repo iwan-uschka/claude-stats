@@ -34,7 +34,8 @@ ITEM="build/ClaudeStats-${TAG}-appcast-item.xml"
 # shellcheck source=appcast_lib.sh
 source scripts/appcast_lib.sh
 
-# The text of a feed with no items. A test keeps it equal to the committed appcast.xml.
+# The text of a feed with no items. A test keeps it equal to the committed
+# appcast.xml without its items.
 EMPTY_APPCAST="<?xml version=\"1.0\" encoding=\"utf-8\"?>
 <rss version=\"2.0\" xmlns:sparkle=\"${SPARKLE_NS}\">
   <channel>
