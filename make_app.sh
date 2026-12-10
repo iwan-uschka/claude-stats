@@ -16,6 +16,22 @@ if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 echo "→ Version: ${VERSION}"
 
+# Sparkle's EdDSA public key. The key file arrives with the release signing
+# setup; until then the app still checks for updates but can install nothing,
+# because Sparkle refuses an update it cannot verify. The shared script owns
+# the validity rule: exit 2 is "no key", exit 1 is a bad, unreadable or
+# non-file key path.
+# It runs before the build, so a bad key stops the script before the slow steps.
+SPARKLE_KEY_FILE="${CLAUDE_STATS_SPARKLE_KEY_FILE:-Resources/SparklePublicKey.txt}"
+SPARKLE_KEY_STATUS=0
+SPARKLE_KEY=$(bash scripts/sparkle_public_key.sh "$SPARKLE_KEY_FILE") || SPARKLE_KEY_STATUS=$?
+SPARKLE_KEY_PLIST=""
+case "$SPARKLE_KEY_STATUS" in
+  0) SPARKLE_KEY_PLIST="  <key>SUPublicEDKey</key><string>${SPARKLE_KEY}</string>" ;;
+  2) echo "warning: ${SPARKLE_KEY_FILE} is missing or empty — SUPublicEDKey left out; the app checks for updates but installs nothing" ;;
+  *) exit 1 ;;
+esac
+
 echo "→ Building release binary..."
 swift build -c release
 
@@ -25,6 +41,29 @@ mkdir -p ClaudeStats.app/Contents/MacOS
 mkdir -p ClaudeStats.app/Contents/Resources
 
 cp .build/release/ClaudeStats ClaudeStats.app/Contents/MacOS/ClaudeStats
+
+# Sparkle ships as a framework next to the release binary. `ditto` keeps the
+# framework's internal symlinks (Versions/Current and friends); `cp -R` would
+# turn them into copies and break the code signature.
+SPARKLE_FRAMEWORK=".build/release/Sparkle.framework"
+if [ ! -d "$SPARKLE_FRAMEWORK" ]; then
+  echo "error: $SPARKLE_FRAMEWORK missing — the app would not launch without Sparkle"
+  exit 1
+fi
+echo "→ Embedding Sparkle.framework..."
+mkdir -p ClaudeStats.app/Contents/Frameworks
+ditto "$SPARKLE_FRAMEWORK" ClaudeStats.app/Contents/Frameworks/Sparkle.framework
+
+# SwiftPM links against the framework in .build; the packaged app finds it in
+# Contents/Frameworks. install_name_tool refuses an rpath the binary already
+# has, so add it only when the build did not. otool's output goes to a variable
+# first: under pipefail, `grep -q` quitting early could SIGPIPE otool and make
+# the pipeline fail even on a match.
+FRAMEWORK_RPATH="@executable_path/../Frameworks"
+RPATHS=$(otool -l ClaudeStats.app/Contents/MacOS/ClaudeStats)
+if ! grep -qF "path ${FRAMEWORK_RPATH} " <<< "$RPATHS"; then
+  install_name_tool -add_rpath "$FRAMEWORK_RPATH" ClaudeStats.app/Contents/MacOS/ClaudeStats
+fi
 
 # SettingsView resolves this itself (doesn't use SwiftPM's generated
 # Bundle.module accessor — it only checks Bundle.main.bundleURL, the .app's
@@ -77,6 +116,9 @@ cat > ClaudeStats.app/Contents/Info.plist << EOF
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>SUFeedURL</key><string>https://raw.githubusercontent.com/iwan-uschka/claude-stats/main/appcast.xml</string>
+  <key>SUScheduledCheckInterval</key><integer>86400</integer>
+${SPARKLE_KEY_PLIST}
 </dict></plist>
 EOF
 
@@ -94,8 +136,8 @@ if [ -f LICENSE ]; then
   cp LICENSE ClaudeStats.app/Contents/Resources/LICENSE
 fi
 
-echo "→ Ad-hoc signing..."
-codesign --sign - --force ClaudeStats.app
+echo "→ Signing..."
+bash scripts/sign_app.sh ClaudeStats.app
 
 echo "✓ ClaudeStats.app is ready"
 echo "  To share: zip -r ClaudeStats.zip ClaudeStats.app"

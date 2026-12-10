@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- The app now installs updates itself with Sparkle instead of opening the release page, with two switches and a check button in Settings → Updates.
+
 ## [0.9.18] - 2026-12-10
 
 ### Added
