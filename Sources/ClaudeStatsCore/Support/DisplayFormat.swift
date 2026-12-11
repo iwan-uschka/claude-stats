@@ -375,9 +375,9 @@ public enum DisplayFormat {
     ///
     /// Not read off the row — the row itself shows a percentage plus
     /// ``creditsLimitCaption(_:locale:)``, but the amount actually spent isn't
-    /// on the row at all, so the tooltip states it in full. Not spoken by
-    /// VoiceOver either: the row's combined accessibility element reads its
-    /// visible texts, and `.help()` tooltips aren't among them.
+    /// on the row at all, so the tooltip states it in full. VoiceOver gets it
+    /// only as the row's hint (from `.help()`), not as part of the combined
+    /// element's visible texts.
     public static func moneySpend(
         used: MoneyAmount,
         limit: MoneyAmount,
