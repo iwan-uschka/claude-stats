@@ -1,45 +1,5 @@
 import Foundation
 
-/// Per-model lifetime totals for events that have aged out of the store's
-/// per-event retention window (see ``SessionCorpusIndex``).
-///
-/// ``LocalLogUsageStore/modelUsage(last24h:)`` with `last24h == false` needs
-/// data older than the longest rolling window, and needs only these sums — so
-/// old events are folded down to this instead of being kept whole. The same
-/// fold also writes ``DailyUsageCell`` totals for the charts, which need the
-/// same events split by day; neither structure reads the other.
-public struct HistoricalModelUsage: Sendable, Hashable {
-    /// Summed token counts of every folded event for this model ID.
-    public var usage: TokenUsage
-
-    /// Summed ``UsageEvent/estimatedCostUSD`` of the folded events.
-    public var estimatedCostUSD: Double
-
-    /// Timestamp of the newest folded event — lets `modelUsage` keep its
-    /// "newest raw ID wins per family" rule across the fold boundary.
-    public var latestTimestamp: Date
-
-    public init(usage: TokenUsage = .zero, estimatedCostUSD: Double = 0, latestTimestamp: Date = .distantPast) {
-        self.usage = usage
-        self.estimatedCostUSD = estimatedCostUSD
-        self.latestTimestamp = latestTimestamp
-    }
-
-    /// Fold one event into the totals.
-    public mutating func fold(_ event: UsageEvent) {
-        usage = usage + event.usage
-        estimatedCostUSD += event.estimatedCostUSD
-        latestTimestamp = max(latestTimestamp, event.timestamp)
-    }
-
-    /// Combine two totals for the same model ID.
-    public mutating func merge(_ other: HistoricalModelUsage) {
-        usage = usage + other.usage
-        estimatedCostUSD += other.estimatedCostUSD
-        latestTimestamp = max(latestTimestamp, other.latestTimestamp)
-    }
-}
-
 /// Real ``UsageStoring`` backed by Claude Code's session JSONL on this Mac
 /// (tier 1 of the data layer). Replaces ``MockUsageStore`` in production; the
 /// mock stays for previews and for tests of other layers.
@@ -54,27 +14,15 @@ public struct LocalLogUsageStore: UsageStoring {
     /// Every token-bearing event known to this store, sorted oldest-first.
     ///
     /// When the store is built by ``SessionCorpusIndex`` this only spans the
-    /// retention window; older history lives in ``historicalByModel`` and
-    /// ``historicalDailyCells``.
+    /// retention window; older events are folded into ``historicalDailyCells``.
+    /// The index does not read files last modified before its chart window
+    /// (its `windowDays`, ``chartWindowDays`` by default), so the cells are
+    /// complete only for that many days.
     public let events: [UsageEvent]
-
-    /// Per-model totals for events older than the retention window, keyed by
-    /// raw model ID (`nil` for events that carried none). Empty when the store
-    /// was built from a full parse. Consulted only by
-    /// ``modelUsage(last24h:)`` with `last24h == false` — every rolling-window
-    /// query is answerable from ``events`` alone, and the charts' longer reach
-    /// back is served by ``historicalDailyCells`` instead.
-    public let historicalByModel: [String?: HistoricalModelUsage]
 
     /// Daily token/cost cells for events older than the retention window, the
     /// history half of ``dailyUsage(days:)``. Empty when the store was built
     /// from a full parse, where every event is still in ``events``.
-    ///
-    /// Deliberately a second accumulation next to ``historicalByModel`` rather
-    /// than a replacement for it: that one keeps a `latestTimestamp` per model
-    /// for `modelUsage`'s "newest raw ID wins" rule, which summing daily cells
-    /// could only approximate to the day. Both are filled in the same fold, so
-    /// neither costs an extra pass.
     public let historicalDailyCells: [DailyUsageCell: DailyUsageTotals]
 
     /// Non-fatal problems from the last scan. When the store is built by
@@ -100,12 +48,10 @@ public struct LocalLogUsageStore: UsageStoring {
     public init(
         events: [UsageEvent],
         skippedLines: [ClaudeStatsError] = [],
-        historicalByModel: [String?: HistoricalModelUsage] = [:],
         historicalDailyCells: [DailyUsageCell: DailyUsageTotals] = [:],
         calendar: Calendar = .current,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
-        self.historicalByModel = historicalByModel
         self.historicalDailyCells = historicalDailyCells
         // `adding(events:)` merges two individually-sorted sequences; skip the
         // O(n log n) resort of the whole accumulated history when the
@@ -170,7 +116,6 @@ public struct LocalLogUsageStore: UsageStoring {
         LocalLogUsageStore(
             events: events + newEvents,
             skippedLines: skippedLines + newSkipped,
-            historicalByModel: historicalByModel,
             historicalDailyCells: historicalDailyCells,
             calendar: calendar,
             now: nowProvider
@@ -183,7 +128,7 @@ public struct LocalLogUsageStore: UsageStoring {
     ///
     /// Events whose `entrypoint` this version doesn't recognise are omitted —
     /// the breakdown's rows are a fixed, known set — but they still count in
-    /// ``modelUsage(last24h:)`` and ``estimatedCostToday()``, so no spend goes
+    /// ``estimatedCostToday()`` and ``dailyUsage(days:)``, so no spend goes
     /// missing from the totals.
     public func entrypointBreakdown(for window: TimeWindow) throws -> EntrypointBreakdown {
         let now = nowProvider()
@@ -216,75 +161,6 @@ public struct LocalLogUsageStore: UsageStoring {
         })
     }
 
-    /// Tokens and estimated cost grouped by ``ModelFamily``.
-    ///
-    /// Rows come back in ``ModelFamily/displayOrder``, followed by any
-    /// unrecognised model IDs (grouped by raw ID, `family == nil`, cost `0`)
-    /// sorted by ID. A family's `modelID` is the most recent raw ID seen for it,
-    /// so the row reflects the version actually in use.
-    public func modelUsage(last24h: Bool) throws -> [ModelUsage] {
-        let now = nowProvider()
-        let scoped: ArraySlice<UsageEvent> = last24h
-            ? events(in: TimeWindow.twentyFourHour.startDate(endingAt: now), to: now)
-            : events[...]
-
-        var byFamily: [ModelFamily: (modelID: String, usage: TokenUsage, cost: Double)] = [:]
-        var byUnknownID: [String: (usage: TokenUsage, cost: Double)] = [:]
-
-        func accumulate(modelID: String?, usage: TokenUsage, cost: Double) {
-            guard !usage.isEmpty else { return }  // `<synthetic>` lines report all-zero usage
-            if let family = modelID.flatMap(ModelFamily.inferred(fromModelID:)) {
-                let existing = byFamily[family]
-                byFamily[family] = (
-                    // Accumulation order is oldest-first, so the last write wins → newest ID.
-                    modelID: modelID ?? existing?.modelID ?? family.rawValue,
-                    usage: (existing?.usage ?? .zero) + usage,
-                    cost: (existing?.cost ?? 0) + cost
-                )
-            } else {
-                let key = modelID ?? "unknown"
-                let existing = byUnknownID[key]
-                byUnknownID[key] = (
-                    usage: (existing?.usage ?? .zero) + usage,
-                    cost: (existing?.cost ?? 0) + cost
-                )
-            }
-        }
-
-        if !last24h {
-            // Folded history predates every retained event, so feeding it first
-            // (oldest fold first) keeps the "newest ID wins" ordering intact.
-            for (modelID, total) in historicalByModel.sorted(by: {
-                ($0.value.latestTimestamp, $0.key ?? "") < ($1.value.latestTimestamp, $1.key ?? "")
-            }) {
-                accumulate(modelID: modelID, usage: total.usage, cost: total.estimatedCostUSD)
-            }
-        }
-        for event in scoped {
-            accumulate(modelID: event.modelID, usage: event.usage, cost: event.estimatedCostUSD)
-        }
-
-        var rows: [ModelUsage] = ModelFamily.displayOrder.compactMap { family in
-            guard let entry = byFamily[family] else { return nil }
-            return ModelUsage(
-                modelID: entry.modelID,
-                family: family,
-                usage: entry.usage,
-                estimatedCostUSD: entry.cost
-            )
-        }
-        rows += byUnknownID.keys.sorted().map { id in
-            let entry = byUnknownID[id]!
-            return ModelUsage(
-                modelID: id,
-                family: nil,
-                usage: entry.usage,
-                estimatedCostUSD: entry.cost
-            )
-        }
-        return rows
-    }
-
     /// Estimated spend since local midnight, per ``calendar``. Events on models
     /// with no pricing entry contribute `0`.
     public func estimatedCostToday() throws -> Double {
@@ -296,11 +172,15 @@ public struct LocalLogUsageStore: UsageStoring {
     /// Daily token and cost history for the last `days` local days, ending with
     /// today.
     ///
-    /// Answered from two halves that never overlap, exactly as
-    /// ``modelUsage(last24h:)`` answers all-time usage: events still inside the
+    /// Answered from two halves that never overlap: events still inside the
     /// retention window come from ``events``, everything older from the
     /// ``historicalDailyCells`` the fold left behind. A full-parse store has an
     /// empty second half and reads entirely from the first.
+    ///
+    /// On a store built by ``SessionCorpusIndex``, `days` beyond the index's
+    /// chart window (its `windowDays`) gives incomplete history: the index
+    /// skips files last modified before that window, so their older usage is
+    /// in neither half.
     ///
     /// Days are walked with ``calendar`` rather than by adding 86 400 seconds,
     /// so the day after a DST transition is still one day long.
@@ -308,7 +188,7 @@ public struct LocalLogUsageStore: UsageStoring {
         guard days > 0 else { return .empty }
         let now = nowProvider()
         let today = calendar.startOfDay(for: now)
-        guard let windowStart = calendar.date(byAdding: .day, value: -(days - 1), to: today) else {
+        guard let windowStart = Self.windowStart(days: days, endingAt: now, calendar: calendar) else {
             return .empty
         }
 
@@ -384,6 +264,19 @@ public struct LocalLogUsageStore: UsageStoring {
     /// ``SessionCorpusIndex/defaultRetention``, so a query reaching further
     /// back than this has to raise it first.
     public static let localHistoryDays = 8
+
+    /// How many local days the popover's charts cover, today included. The
+    /// app's chart window and ``SessionCorpusIndex``'s file cutoff both read
+    /// this one value, so a longer chart cannot outrun the files the index
+    /// still reads.
+    public static let chartWindowDays = 30
+
+    /// Local midnight of the oldest day ``dailyUsage(days:)`` covers for `days`
+    /// days ending with the day `now` falls in. `nil` when `calendar` cannot
+    /// step back that far.
+    static func windowStart(days: Int, endingAt now: Date, calendar: Calendar) -> Date? {
+        calendar.date(byAdding: .day, value: -(days - 1), to: calendar.startOfDay(for: now))
+    }
 
     /// Events with `start <= timestamp <= end`. `events` is sorted, so this is a
     /// contiguous slice.

@@ -299,9 +299,10 @@ final class LocalLogUsageStoreTests: XCTestCase {
         )
         XCTAssertEqual(fiveHour.totalTokens, 16_550)
 
-        // …but they are part of the model rows, so spend isn't lost.
-        let sonnet = try XCTUnwrap(try store.modelUsage(last24h: true).first { $0.family == .sonnet })
-        XCTAssertEqual(sonnet.tokens, 20_800)  // 13500 + 300 + 6000 + 1000
+        // …but they are in the daily history's own `nil` source, so spend isn't lost.
+        let history = try store.dailyUsage(days: 30)
+        let unrecognised = try XCTUnwrap(history.bySource[Entrypoint?.none])
+        XCTAssertEqual(unrecognised.reduce(0) { $0 + $1.totalTokens }, 1_000)
     }
 
     func testEmptyStoreYieldsZeroedBreakdown() throws {
@@ -314,86 +315,10 @@ final class LocalLogUsageStoreTests: XCTestCase {
             XCTAssertEqual(breakdown.orderedRows.count, Entrypoint.displayOrder.count)
         }
         XCTAssertEqual(try store.estimatedCostToday(), 0)
-        XCTAssertTrue(try store.modelUsage(last24h: false).isEmpty)
+        XCTAssertTrue(try store.dailyUsage(days: 30).isEmpty)
     }
 
-    // MARK: - Model usage and cost
-
-    func testModelUsageLast24hGroupsByFamilyInDisplayOrder() throws {
-        let rows = try makeStore().modelUsage(last24h: true)
-
-        XCTAssertEqual(rows.map(\.family), [.sonnet, .opus, .haiku, nil])
-        XCTAssertEqual(rows.map(\.tokens), [20_800, 150, 600, 2_000])
-        XCTAssertEqual(rows.last?.modelID, "claude-mystery-9")
-        XCTAssertEqual(rows.last?.displayName, "claude-mystery-9")
-        XCTAssertEqual(rows.last?.estimatedCostUSD, 0, "unpriced model must not invent a cost")
-        // `<synthetic>` reports all-zero usage and must not add a row.
-        XCTAssertFalse(rows.contains { $0.modelID == "<synthetic>" })
-    }
-
-    func testModelUsageRowsKeepTheTokenSplit() throws {
-        let rows = try makeStore().modelUsage(last24h: true)
-        let sonnet = try XCTUnwrap(rows.first { $0.family == .sonnet })
-
-        XCTAssertEqual(
-            sonnet.usage,
-            TokenUsage(
-                inputTokens: 6_900,
-                outputTokens: 1_900,
-                cacheCreationInputTokens: 2_000,
-                cacheReadInputTokens: 10_000,
-                ephemeral5mInputTokens: 2_000
-            )
-        )
-        XCTAssertEqual(sonnet.tokens, sonnet.usage.totalTokens)
-    }
-
-    func testModelUsageAllTimeIncludesEventsOutsideEveryWindow() throws {
-        let rows = try makeStore().modelUsage(last24h: false)
-
-        let sonnet = try XCTUnwrap(rows.first { $0.family == .sonnet })
-        let opus = try XCTUnwrap(rows.first { $0.family == .opus })
-        XCTAssertEqual(sonnet.tokens, 23_300)      // + the 4d-old 2500
-        XCTAssertEqual(opus.tokens, 1_000_150)     // + the 8d-old 1M
-    }
-
-    func testModelUsageAllTimeKeepsTheTokenSplit() throws {
-        let rows = try makeStore().modelUsage(last24h: false)
-        let sonnet = try XCTUnwrap(rows.first { $0.family == .sonnet })
-        let opus = try XCTUnwrap(rows.first { $0.family == .opus })
-
-        // Last-24h split (see testModelUsageRowsKeepTheTokenSplit) plus the
-        // 4d-old plain-input event — folded history, not just the raw total.
-        XCTAssertEqual(
-            sonnet.usage,
-            TokenUsage(
-                inputTokens: 8_900,
-                outputTokens: 2_400,
-                cacheCreationInputTokens: 2_000,
-                cacheReadInputTokens: 10_000,
-                ephemeral5mInputTokens: 2_000
-            )
-        )
-        // Last-24h split plus the 8d-old plain-input event.
-        XCTAssertEqual(
-            opus.usage,
-            TokenUsage(inputTokens: 1_000_100, outputTokens: 50)
-        )
-        XCTAssertEqual(sonnet.tokens, sonnet.usage.totalTokens)
-        XCTAssertEqual(opus.tokens, opus.usage.totalTokens)
-    }
-
-    func testModelUsageCostsUsePerFamilyPricing() throws {
-        let rows = try makeStore().modelUsage(last24h: true)
-        let sonnet = try XCTUnwrap(rows.first { $0.family == .sonnet })
-        let opus = try XCTUnwrap(rows.first { $0.family == .opus })
-        let haiku = try XCTUnwrap(rows.first { $0.family == .haiku })
-
-        // Sonnet $3/$15 per MTok, cache write 1.25x input, cache read 0.1x input.
-        XCTAssertEqual(sonnet.estimatedCostUSD, 0.0597, accuracy: 1e-9)
-        XCTAssertEqual(opus.estimatedCostUSD, 0.00175, accuracy: 1e-9)   // $5/$25
-        XCTAssertEqual(haiku.estimatedCostUSD, 0.0014, accuracy: 1e-9)   // $1/$5
-    }
+    // MARK: - Pricing
 
     func testPricingTableCoversEveryModelFamily() {
         for family in ModelFamily.allCases {
@@ -579,7 +504,7 @@ final class LocalLogUsageStoreTests: XCTestCase {
 
         // Same numbers as the direct-fixture store: the scan found all three files.
         XCTAssertEqual(try store.entrypointBreakdown(for: .fiveHour).totalTokens, 16_550)
-        XCTAssertEqual(try store.modelUsage(last24h: true).count, 4)
+        XCTAssertFalse(try store.dailyUsage(days: 30).isEmpty)
         XCTAssertEqual(store.skippedLines.count, 1, "only the truncated fixture line")
     }
 
@@ -694,112 +619,15 @@ final class LocalLogUsageStoreTests: XCTestCase {
         XCTAssertTrue(store.events(in: end, to: start).isEmpty, "inverted range yields nothing")
     }
 
-    // MARK: - Historical (folded) model usage
+    // MARK: - Folded daily history
 
     /// Days-ago shorthand relative to the frozen clock.
     private func date(daysAgo: Double) -> Date {
         Self.referenceNow.addingTimeInterval(-daysAgo * 86_400)
     }
 
-    private func makeHistoricalStore(
-        events: [UsageEvent] = [],
-        historical: [String?: HistoricalModelUsage],
-        dailyCells: [DailyUsageCell: DailyUsageTotals] = [:]
-    ) -> LocalLogUsageStore {
+    func testAddingEventsCarriesTheFoldedDailyCellsThrough() throws {
         let now = Self.referenceNow
-        return LocalLogUsageStore(
-            events: events,
-            historicalByModel: historical,
-            historicalDailyCells: dailyCells,
-            calendar: Self.utcCalendar,
-            now: { now }
-        )
-    }
-
-    func testAllTimeModelUsagePrefersNewestRetainedIDOverFoldedID() throws {
-        // Folded history used an older sonnet ID; the retained event a newer
-        // one — same family, so one row, carrying the newest raw ID.
-        let store = makeHistoricalStore(
-            events: [UsageEvent(
-                timestamp: date(daysAgo: 1),
-                modelID: "claude-sonnet-5",
-                usage: TokenUsage(inputTokens: 10, outputTokens: 5)
-            )],
-            historical: ["claude-sonnet-4-5": HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 100, outputTokens: 50),
-                estimatedCostUSD: 1.0,
-                latestTimestamp: date(daysAgo: 30)
-            )]
-        )
-        let rows = try store.modelUsage(last24h: false)
-        XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows[0].modelID, "claude-sonnet-5")
-        XCTAssertEqual(rows[0].family, .sonnet)
-        XCTAssertEqual(rows[0].tokens, 165)
-    }
-
-    func testAllTimeModelUsagePicksNewestFoldedIDWhenNothingRetained() throws {
-        // Two folded IDs in the same family, no retained events: the one with
-        // the newer latestTimestamp must name the row.
-        let store = makeHistoricalStore(historical: [
-            "claude-sonnet-4-5": HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 100, outputTokens: 50),
-                latestTimestamp: date(daysAgo: 30)
-            ),
-            "claude-sonnet-5": HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 10, outputTokens: 5),
-                latestTimestamp: date(daysAgo: 20)
-            ),
-        ])
-        let rows = try store.modelUsage(last24h: false)
-        XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows[0].modelID, "claude-sonnet-5")
-        XCTAssertEqual(rows[0].tokens, 165)
-    }
-
-    func testAllTimeModelUsageKeepsUnrecognisedAndNilHistoricalIDs() throws {
-        let store = makeHistoricalStore(historical: [
-            "claude-future-9": HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 7, outputTokens: 3),
-                latestTimestamp: date(daysAgo: 15)
-            ),
-            nil: HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 2, outputTokens: 1),
-                latestTimestamp: date(daysAgo: 10)
-            ),
-        ])
-        let rows = try store.modelUsage(last24h: false)
-        // Unknown IDs sort after family rows, alphabetically.
-        XCTAssertEqual(rows.map(\.modelID), ["claude-future-9", "unknown"])
-        XCTAssertEqual(rows.map(\.tokens), [10, 3])
-        XCTAssertEqual(rows.map(\.family), [nil, nil])
-    }
-
-    func testLast24hModelUsageIgnoresHistoricalTotals() throws {
-        // Opus exists only in folded history — the 24h view must not show it.
-        let store = makeHistoricalStore(
-            events: [UsageEvent(
-                timestamp: date(daysAgo: 0.5),
-                modelID: "claude-sonnet-5",
-                usage: TokenUsage(inputTokens: 10, outputTokens: 5)
-            )],
-            historical: ["claude-opus-5": HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 100, outputTokens: 50),
-                latestTimestamp: date(daysAgo: 30)
-            )]
-        )
-        let rows = try store.modelUsage(last24h: true)
-        XCTAssertEqual(rows.map(\.modelID), ["claude-sonnet-5"])
-        XCTAssertEqual(rows[0].tokens, 15)
-    }
-
-    func testAddingEventsCarriesHistoricalTotalsThrough() throws {
-        let historical: [String?: HistoricalModelUsage] = [
-            "claude-sonnet-5": HistoricalModelUsage(
-                usage: TokenUsage(inputTokens: 100, outputTokens: 50),
-                latestTimestamp: date(daysAgo: 30)
-            )
-        ]
         let foldedDay = Self.utcCalendar.startOfDay(for: date(daysAgo: 20))
         let dailyCells: [DailyUsageCell: DailyUsageTotals] = [
             DailyUsageCell(day: foldedDay, modelID: "claude-sonnet-5", entrypoint: .cli):
@@ -808,19 +636,43 @@ final class LocalLogUsageStoreTests: XCTestCase {
                     estimatedCostUSD: 1
                 )
         ]
-        let base = makeHistoricalStore(historical: historical, dailyCells: dailyCells)
+        let base = LocalLogUsageStore(
+            events: [],
+            historicalDailyCells: dailyCells,
+            calendar: Self.utcCalendar,
+            now: { now }
+        )
         let grown = base.adding(events: [UsageEvent(
             timestamp: date(daysAgo: 0.5),
             modelID: "claude-sonnet-5",
             usage: TokenUsage(inputTokens: 10, outputTokens: 5)
         )])
-        XCTAssertEqual(grown.historicalByModel, historical)
-        XCTAssertEqual(try grown.modelUsage(last24h: false).first?.tokens, 165)
-        // The per-day half of the folded history has to ride along too, or an
+        // The folded daily cells have to ride along, or an
         // incrementally-refreshed store draws a chart that starts at the
         // newest event instead of at the oldest day anything happened.
         XCTAssertEqual(grown.historicalDailyCells, dailyCells)
         XCTAssertEqual(try grown.dailyUsage(days: 30).days.first, foldedDay)
+    }
+
+    // breaks-if: `windowStart(days:endingAt:calendar:)` steps back `days` instead of `days - 1`, or `chartWindowDays` changes
+    func testTheChartWindowIsThirtyDaysAndSharedWithTheDailyQuery() throws {
+        // The index's file cutoff and the app's chart both read this value.
+        XCTAssertEqual(LocalLogUsageStore.chartWindowDays, 30)
+        let now = Self.referenceNow
+        let start = try XCTUnwrap(LocalLogUsageStore.windowStart(days: 30, endingAt: now, calendar: Self.utcCalendar))
+        XCTAssertEqual(start, Self.utcCalendar.startOfDay(for: date(daysAgo: 29)))
+        // One event on the first charted day, one the day before it.
+        let store = LocalLogUsageStore(
+            events: [
+                UsageEvent(timestamp: start.addingTimeInterval(-1), usage: TokenUsage(inputTokens: 7)),
+                UsageEvent(timestamp: start, usage: TokenUsage(inputTokens: 5)),
+            ],
+            calendar: Self.utcCalendar,
+            now: { now }
+        )
+        let history = try store.dailyUsage(days: LocalLogUsageStore.chartWindowDays)
+        XCTAssertEqual(history.days.first, start)
+        XCTAssertEqual(history.total.reduce(0) { $0 + $1.totalTokens }, 5)
     }
 
     // MARK: - Protocol conformance
@@ -829,7 +681,7 @@ final class LocalLogUsageStoreTests: XCTestCase {
         let store: any UsageStoring = try makeStore()
 
         XCTAssertEqual(try store.entrypointBreakdown(for: .fiveHour).totalTokens, 16_550)
-        XCTAssertFalse(try store.modelUsage(last24h: true).isEmpty)
+        XCTAssertFalse(try store.dailyUsage(days: 30).isEmpty)
         XCTAssertGreaterThan(try store.estimatedCostToday(), 0)
     }
 }

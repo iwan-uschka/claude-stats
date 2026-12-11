@@ -42,11 +42,11 @@ enum DefaultDisplayRange: String, CaseIterable, Identifiable {
 ///
 /// A value rather than a call so it can be computed off the main actor:
 /// ``UsageStoring/dailyUsage(days:)`` walks every retained event plus the
-/// folded day cells — about 11 ms against a real 14k-file corpus — and
-/// `ClaudeStatsApp.rebuildUsageStore` used to pay that on the main actor for
-/// every FSEvents rebuild. It now builds one of these on the rebuild queue,
-/// next to the store it describes, and ``AppModel/updateUsageStore(_:localStats:)``
-/// only assigns it.
+/// folded day cells — about 11 ms against a real 14k-file corpus — too much
+/// to pay on the main actor for every FSEvents rebuild. The `rebuild` closure
+/// `ClaudeStatsApp` hands to ``LocalHistoryScanner`` builds one of these on the
+/// rebuild queue, next to the store it describes, and
+/// ``AppModel/updateUsageStore(_:localStats:)`` only assigns it.
 struct LocalStatsLoad: Sendable {
     enum Outcome: Sendable, Equatable {
         case history(DailyUsageHistory)
@@ -98,10 +98,17 @@ final class AppModel: ObservableObject {
     /// The single local reading the popover has, since the two blocks replaced
     /// the five-hour legend, the fixed-24h model rows and the `Today` spend
     /// figure: one window, one hover rule, one query. Empty until the first
-    /// reload, and on a Mac with no local history at all — the sections draw an
-    /// empty state rather than a flat line through zero.
+    /// scan of the session logs ends (see ``isLoadingLocalHistory``), and on a
+    /// Mac with no local history at all. The sections draw a loading line in
+    /// the first case and an empty state in the second, rather than a flat line
+    /// through zero.
     @Published private(set) var dailyHistory: DailyUsageHistory = .empty
     @Published private(set) var usingSampleData: Bool
+    /// `true` from launch until the first scan of the session logs hands over
+    /// its store, so the popover can say the history is loading instead of
+    /// drawing it as empty or as zeros. Never set again afterwards: later
+    /// rebuilds replace the history in place. The quota bars do not wait for it.
+    @Published private(set) var isLoadingLocalHistory: Bool
 
     /// Every account `cswap list --json` reported on the last poll, in cswap's
     /// slot order. Empty without cswap, when it is turned off, or when its
@@ -249,6 +256,7 @@ final class AppModel: ObservableObject {
         usageStore: any UsageStoring,
         promoNoticeProvider: any PromoNoticeProviding,
         usingSampleData: Bool = false,
+        loadingLocalHistory: Bool = false,
         updater: (any UpdaterControlling)? = nil,
         runsFromAppBundle: Bool = !BuildEnvironment.isDevelopmentBuild,
         defaults: UserDefaults = .standard,
@@ -259,6 +267,7 @@ final class AppModel: ObservableObject {
         self.usageStore = usageStore
         self.promoNoticeProvider = promoNoticeProvider
         self.usingSampleData = usingSampleData
+        self.isLoadingLocalHistory = loadingLocalHistory
         self.updater = updater
         self.runsFromAppBundle = runsFromAppBundle
         self.defaults = defaults
@@ -410,14 +419,15 @@ final class AppModel: ObservableObject {
     /// without replacing the `AppModel` instance the views are bound to, and
     /// publishes its daily history immediately.
     ///
-    /// `localStats` is that history already read — by
-    /// `ClaudeStatsApp.rebuildUsageStore`, on the rebuild queue — so the main
-    /// actor only assigns it. Without one it is read here. A successful load
+    /// `localStats` is that history already read on the rebuild queue (see
+    /// ``LocalHistoryScanner``), so the main actor only assigns it. Without one it
+    /// is read here. A successful load
     /// is also checked against today afterwards, so one computed just before
     /// midnight and delivered just after is read again rather than kept; a
     /// failed load is not retried immediately, since the store hasn't changed.
     func updateUsageStore(_ newStore: any UsageStoring, localStats: LocalStatsLoad? = nil) {
         usageStore = newStore
+        isLoadingLocalHistory = false
         dailyHistoryDay = nil
         guard let localStats else {
             reloadLocalStats()
@@ -786,7 +796,7 @@ final class AppModel: ObservableObject {
     ///
     /// `nonisolated` because the rebuild queue reads it too — see
     /// ``LocalStatsLoad/load(from:calendar:now:)``.
-    nonisolated static let chartWindowDays = 30
+    nonisolated static let chartWindowDays = LocalLogUsageStore.chartWindowDays
 
     /// One query, because the popover now reads one window — and only when its
     /// answer can have changed.
@@ -808,6 +818,10 @@ final class AppModel: ObservableObject {
     ///
     /// A failed read is not cached, so the next call retries it.
     private func reloadLocalStats() {
+        // The store is a placeholder until the first scan hands over the real
+        // one, and reading it would publish an empty history as if it were
+        // the answer.
+        guard !isLoadingLocalHistory else { return }
         let today = calendar.startOfDay(for: now())
         guard dailyHistoryDay != today else { return }
         apply(LocalStatsLoad.load(from: usageStore, calendar: calendar, now: now()))
@@ -876,12 +890,24 @@ extension AppModel {
         return model
     }
 
-    /// Cold-start state: nothing has been read yet.
+    /// No quota reading and no local history, with the first scan not pending:
+    /// the usage blocks draw "No local usage yet". The launch state is
+    /// ``previewLoadingHistory()``.
     static func previewEmpty() -> AppModel {
         AppModel(
             quotaProvider: MockQuotaProvider(),
             usageStore: MockUsageStore(),
             promoNoticeProvider: MockPromoNoticeProvider(notices: [])
+        )
+    }
+
+    /// Launch state while the first scan of the session logs is still running.
+    static func previewLoadingHistory() -> AppModel {
+        AppModel(
+            quotaProvider: MockQuotaProvider(),
+            usageStore: LocalLogUsageStore(events: []),
+            promoNoticeProvider: MockPromoNoticeProvider(notices: []),
+            loadingLocalHistory: true
         )
     }
 

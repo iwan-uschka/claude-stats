@@ -23,8 +23,8 @@ settled unless the user reopens it; don't re-derive or re-litigate.
   `Reparse`, `Fold` and `SnapshotAssembly` intervals under subsystem
   `de.bitgrip.claude-stats`, category `RebuildPerf`. `StatPass` (full corpus)
   and `ScopedScan` (just the watcher batch's paths) are alternatives. A
-  healthy steady state is one `StatPass` at launch and one `ScopedScan` per
-  coalesced write.
+  healthy steady state is one `StatPass` at launch, running in the background,
+  and one `ScopedScan` per coalesced write.
 
 ## Data layer
 
@@ -493,19 +493,71 @@ Two independent tiers, deliberately decoupled:
    reparse only changed files, not a full rescan.
 4. **Retention window.** `SessionCorpusIndex` keeps individual `UsageEvent`s
    only for the last `defaultRetention` (8 days = `localHistoryDays`);
-   older events fold into per-model `HistoricalModelUsage` totals that only
-   `modelUsage(last24h: false)` reads back. Any new per-event query, such as a
-   new `TimeWindow` case or a longer heuristic, must fit inside that window, or
-   raise `defaultRetention` first.
-   - **The same fold also buckets by day**, into `DailyUsageCell` and then
+   older events fold into per-day `DailyUsageCell` totals. Any new per-event
+   query, such as a new `TimeWindow` case or a longer heuristic, must fit
+   inside that window, or raise `defaultRetention` first.
+   - **The fold buckets by day**, into `DailyUsageCell` and then
      `DailyUsageTotals` (`Models/DailyUsage.swift`), keyed by
      `(local day, raw model ID, entrypoint)`. That is what lets
      `LocalLogUsageStore.dailyUsage(days:)` chart 30 days without retention
      being raised: it is not a per-event query, so the rule above does not
      apply to it. It reads the folded cells for old days and the retained
-     events for recent ones, exactly the two-halves split
-     `modelUsage(last24h: false)` already uses. The halves never overlap,
-     because the fold moves events rather than copying them.
+     events for recent ones. The halves never overlap, because the fold moves
+     events rather than copying them. There are no all-time per-model totals:
+     `historicalByModel` and `modelUsage(last24h:)` were removed, because the
+     index no longer reads every file and they would have gone wrong without
+     notice.
+   - **The first scan runs in the background.** `AppDelegate.init` reads no
+     session file. It only creates the `SessionCorpusIndex` and an empty
+     placeholder store. `applicationDidFinishLaunching` creates the status
+     item and the model, then calls `LocalHistoryScanner.launch()`, which starts
+     the watcher and then queues the first scan on the rebuild queue. The
+     watcher starts first so a write made during the scan is reported, not
+     lost, and the scan is queued even when the watcher fails to start.
+     `LocalHistoryScannerTests` drives that order with a fake watcher and index. Every use of the index, the first scan
+     included, stays on that queue, because the index is not thread-safe. Until
+     the scan ends, `AppModel.isLoadingLocalHistory` is `true` and the popover
+     shows "Reading session logs…" in both usage blocks. That differs from the
+     "No local usage yet" empty state, and the history is never drawn as zeros.
+     The quota bars do not wait. When no config directory exists the app falls
+     back to the sample data and never loads. A scan whose history read fails
+     shows the local-stats error, as before.
+   - **Files older than the chart window are not read.** The app charts the
+     last `LocalLogUsageStore.chartWindowDays` (30) local days, and that one
+     constant is shared by the app and the index. A file whose modification
+     date is before the start of the oldest charted day, less one day of margin
+     (`SessionCorpusIndex.windowFileCutoff(now:)`), cannot hold an event in the
+     window, because a line is written before its file's modification date. A
+     file exactly at the cutoff is read. Such files are skipped by the full
+     scan and by a scoped rebuild, and a cached entry for one is dropped. A
+     file that is written to later gets a new modification date and is read.
+     On a 28k-file corpus this takes the launch parse from about 60 s to about
+     7 s. Raising `chartWindowDays` widens the cutoff with it.
+   - **Parsed files are cached on disk.** `SessionCorpusCache` writes one
+     binary property list, `~/Library/Caches/<bundle id>/session-index.plist`
+     (`de.bitgrip.claude-stats.dev` for a `swift run` binary, which has no
+     bundle id, so it never discards the installed app's cache), holding what the index keeps per file: path, size and modification date,
+     the retained events, the folded daily cells, a few skipped-line locations,
+     and the reply keys. Never message text. The first full scan starts from
+     it, so a file with the same path, size and modification date as its entry
+     is not read again. A file that could not be read is cached empty under
+     a size no stat returns, so the next full scan reads it again. The cache is disposable and any problem makes it
+     unused: it is missing, truncated, undecodable, written by another app
+     version (`BuildEnvironment.cacheVersion`, the marketing version plus the
+     executable's modification date, so a rebuild with the same version
+     counts as another), written in another time zone (folded
+     days are local days), or of another `SessionCorpusCache.formatVersion`. The
+     index then parses every file again, which is always correct, and shows no
+     error. **Bump `formatVersion` whenever the stored shape or the parser's
+     reading of a line changes.** Entries for deleted files and files that left
+     the window are dropped.
+   - **Cache writes are off the main thread and rare.** The index writes only
+     when a file was reparsed or dropped, or no usable cache was loaded: at once
+     after the first full scan, then at most once per `cacheWriteInterval` (5
+     minutes), checked on each rebuild. The write runs on a queue of its own, to
+     a temporary file that is moved over the old one. A failed write is logged,
+     the app keeps working without a cache, and the next write happens only
+     after a later change and once the interval has passed.
    - **One reply counts once, across the whole corpus.** Claude Code can write
      one assistant reply as several JSONL lines (one per content block), each
      repeating the same `message.usage`, and a resumed or forked session copies
@@ -532,16 +584,13 @@ Two independent tiers, deliberately decoupled:
        parse. `ReplyDeduplicationTests` checks that against random sequences,
        so a change to the index must keep it green.
      - The registry costs about 16 bytes per reply in the file's own list plus
-       a dictionary slot of about 24 bytes, for every reply in the corpus,
-       folded or not.
+       a dictionary slot of about 24 bytes, for every reply in the files the
+       index reads (those inside the chart window), folded or not.
      - Anything that persists parsed results between launches must version
        them so results parsed before this rule are not reused: they hold every
-       line as its own event.
-   - Both accumulations are filled in one pass, so neither costs extra I/O;
-     the parse already happens. `HistoricalModelUsage` stays alongside the
-     cells rather than being derived from them because it carries a
-     `latestTimestamp` per model for `modelUsage`'s "newest raw ID wins" rule,
-     which day-resolution cells could only approximate.
+       line as its own event. The cache does (`SessionCorpusCache.formatVersion`).
+   - The cells are filled in one pass, so they cost no extra I/O;
+     the parse already happens.
    - Series come back **dense**. An idle day inside the window is a zero
      point, never a gap, or a line chart connects across it and draws usage
      that never happened. The window is **shortened, never zero-padded**,
@@ -565,11 +614,12 @@ Two independent tiers, deliberately decoupled:
      spend and why both of its tables show tokens *and* money without a second
      accumulation: it was already in the buckets. Keep it that way. A second
      pass over the corpus is what this shape exists to avoid. It is also what
-     let one `dailyUsage(days:)` replace the three windowed queries the popover
+     let one `dailyUsage(days:)` replace the windowed queries the popover
      used to make per reload (`entrypointBreakdown`, `modelUsage(last24h:)`,
      `estimatedCostToday()`), each of which walked tens of thousands of
-     `UsageEvent`s on the main actor. All three are still on `UsageStoring`; no
-     view calls them.
+     `UsageEvent`s on the main actor. `modelUsage(last24h:)` is gone;
+     `entrypointBreakdown` and `estimatedCostToday()` are still on
+     `UsageStoring`, and no view calls them.
    - **That one query is cached per store and local day, and read off the main
      actor.** It still costs ~11 ms on the real corpus. `AppModel` keeps the day
      its `dailyHistory` was read on and reads again only for a new store or a

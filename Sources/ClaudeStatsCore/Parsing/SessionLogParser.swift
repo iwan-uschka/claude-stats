@@ -34,10 +34,14 @@ public struct SessionLogParser: Sendable {
         public var events: [UsageEvent]
         /// One entry per line that looked like it should have parsed but didn't.
         public var skippedLines: [ClaudeStatsError]
+        /// Whether a file could not be read at all, as opposed to read and
+        /// found empty. ``SessionCorpusIndex`` uses it to try the file again.
+        public var readFailed: Bool
 
-        public init(events: [UsageEvent] = [], skippedLines: [ClaudeStatsError] = []) {
+        public init(events: [UsageEvent] = [], skippedLines: [ClaudeStatsError] = [], readFailed: Bool = false) {
             self.events = events
             self.skippedLines = skippedLines
+            self.readFailed = readFailed
         }
 
         /// Keep one event per ``ReplyKey``: the earliest by timestamp, and on a
@@ -66,6 +70,7 @@ public struct SessionLogParser: Sendable {
         public mutating func merge(_ other: ParseResult) {
             events.append(contentsOf: other.events)
             skippedLines.append(contentsOf: other.skippedLines)
+            readFailed = readFailed || other.readFailed
         }
     }
 
@@ -231,11 +236,11 @@ public struct SessionLogParser: Sendable {
     }
 
     /// Parse one session file from disk. Unreadable bytes yield an empty result
-    /// rather than throwing — a file that vanished mid-scan shouldn't take the
-    /// whole refresh down.
+    /// with ``ParseResult/readFailed`` set rather than throwing — a file that
+    /// vanished mid-scan shouldn't take the whole refresh down.
     public func parse(fileAt url: URL) -> ParseResult {
         guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
-            return ParseResult()
+            return ParseResult(readFailed: true)
         }
         return parse(jsonlData: data, path: url.path)
     }

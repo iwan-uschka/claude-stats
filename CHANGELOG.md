@@ -3,11 +3,15 @@
 ## [Unreleased]
 
 ### Changed
+- The menu bar icon appears at once while the session logs are read in the background, logs older than the 30-day chart are skipped, and parsed results are kept between launches.
 - With cswap installed, the popover shows every cswap account, in two columns once a second account gets a block, and marks the default login.
 
 ### Fixed
 - Token counts and estimated cost were about twice too high because a reply written as several log lines was counted once per line; each reply now counts once.
 - Temporary files the status line hook left in the app's support folder are now cleaned up.
+
+### Removed
+- `UsageStoring.modelUsage(last24h:)` and `HistoricalModelUsage` are gone from `ClaudeStatsCore`, since the index no longer reads every log file.
 
 ## [0.9.19] - 2026-12-10
 

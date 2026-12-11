@@ -59,10 +59,21 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// between one and two columns and height changes at the same column
     /// count, such as a dimmed line or a third block appearing. A changed
     /// reading inside a block also re-fits, which just sets the same size
-    /// again.
+    /// again. The end of the first history scan re-fits too, since the
+    /// loading lines turn into charts and tables.
     private func observeModel() {
         model.$cswapAccounts
             .map { AccountsLayout($0) }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refitShownPopover()
+                }
+            }
+            .store(in: &cancellables)
+
+        model.$isLoadingLocalHistory
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
