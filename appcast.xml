@@ -3,6 +3,35 @@
   <channel>
     <title>Claude Stats</title>
     <item>
+      <title>Version 0.9.20</title>
+      <pubDate>Fri, 11 Dec 2026 12:19:18 +0100</pubDate>
+      <sparkle:version>0.9.20</sparkle:version>
+      <sparkle:shortVersionString>0.9.20</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Added</h3>
+<ul>
+<li>Hovering a quota row shows the date and time its window resets.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>The menu bar icon appears at once while the session logs are read in the background, logs older than the 30-day chart are skipped, and parsed results are kept between launches.</li>
+<li>With cswap installed, the popover shows every cswap account, in two columns once a second account gets a block, and marks the default login.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li>Usage charts and the estimated cost now include sessions started with <code>cswap run</code> while the cswap toggle is on.</li>
+<li>Token counts and estimated cost were about twice too high because a reply written as several log lines was counted once per line; each reply now counts once.</li>
+<li>Temporary files the status line hook left in the app's support folder are now cleaned up.</li>
+</ul>
+<h3>Removed</h3>
+<ul>
+<li><code>UsageStoring.modelUsage(last24h:)</code> and <code>HistoricalModelUsage</code> are gone from <code>ClaudeStatsCore</code>, since the index no longer reads every log file.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/iwan-uschka/claude-stats/releases/download/v0.9.20/ClaudeStats-v0.9.20.zip" length="2145997" type="application/octet-stream" sparkle:edSignature="IxHsZhtaRc3JAlQFdghpMGTBsxA6bfEqxXvTzHN6Ikp+W2BdBIYUK0CnY7+vD81jDBLiamHfRR1xeASShtTLBA=="/>
+    </item>
+    <item>
       <title>Version 0.9.19</title>
       <pubDate>Thu, 10 Dec 2026 19:11:57 +0100</pubDate>
       <sparkle:version>0.9.19</sparkle:version>
