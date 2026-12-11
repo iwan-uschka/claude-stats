@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.20] - 2026-12-11
+
 ### Added
 - Hovering a quota row shows the date and time its window resets.
 
