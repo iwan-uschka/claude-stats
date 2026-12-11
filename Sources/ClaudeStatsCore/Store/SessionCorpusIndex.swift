@@ -20,14 +20,22 @@ import os
 ///   directory. So edits made while the app wasn't looking are still picked
 ///   up; they just wait for a full scan rather than being found by one every
 ///   time.
+/// - **Read only files that can hold charted usage.** The app charts the last
+///   ``windowDays`` local days. A file whose modification date lies before the
+///   start of that window, less one day of margin, cannot hold an event inside
+///   it, because a line is written before the file's modification date. Such a
+///   file is not read, and its entry is dropped when it was cached or aged out.
+///   A file that is written to later has a new modification date and is read.
 /// - **Retain per-event data only inside the retention window.** Events older
-///   than ``retention`` are folded into per-model
-///   ``HistoricalModelUsage`` totals and per-day ``DailyUsageCell`` totals —
-///   the only things any query needs from deep history (see
-///   ``LocalLogUsageStore/historicalByModel`` and
-///   ``LocalLogUsageStore/historicalDailyCells``). This keeps
-///   the in-memory event array proportional to recent activity instead of
-///   lifetime usage.
+///   than ``retention`` are folded into per-day ``DailyUsageCell`` totals, the
+///   only thing any query needs from deep history (see
+///   ``LocalLogUsageStore/historicalDailyCells``). This keeps the in-memory
+///   event array proportional to recent activity instead of lifetime usage.
+/// - **Keep the parsed files on disk.** With a ``SessionCorpusCache``, the first
+///   full scan starts from the cached entries, so only files that are new or
+///   whose path, size or modification date moved are read. The index writes
+///   the cache after that scan and then at most once per
+///   ``cacheWriteInterval`` when something changed, on a queue of its own.
 ///
 /// - **Count each reply once, across files.** Claude Code can write one reply
 ///   as several lines and a resumed session copies lines into a new file, so
@@ -45,41 +53,10 @@ import os
 ///   fresh parse.
 ///
 /// Not thread-safe: confine each instance to one serial queue (the app uses
-/// its rebuild queue). The initialiser only resolves the config directory —
-/// the first ``rebuild(changed:)`` does the initial full parse.
+/// its rebuild queue), the first scan included. The initialiser only resolves
+/// the config directory and reads no session file; the first
+/// ``rebuild(changed:)`` loads the cache and does the initial scan.
 public final class SessionCorpusIndex {
-    /// Cached state for one session file on disk.
-    private struct CachedFile {
-        var modificationDate: Date
-        var fileSize: Int
-        /// Events newer than the fold cutoff. In parse order, except that a copy
-        /// promoted from `shadowed` is appended at the end.
-        var recentEvents: [UsageEvent]
-        /// This file's events that aged past the cutoff, folded per model ID.
-        var foldedByModel: [String?: HistoricalModelUsage]
-        /// The same aged-out events, folded per (day, model, source) instead —
-        /// the history half of ``LocalLogUsageStore/dailyUsage(days:)``. Bounded
-        /// by the days this one file spans, which is why no separate retention
-        /// is needed for it.
-        var dailyCells: [DailyUsageCell: DailyUsageTotals]
-        /// Total malformed lines seen in this file's last parse.
-        var skippedCount: Int
-        /// First few skipped-line errors, capped at `skippedSampleLimit`.
-        var skippedSamples: [ClaudeStatsError]
-        /// Every keyed reply this file carries, counted here or not, ascending
-        /// by key. What `best` and `others` hold for this file.
-        var copies: [KeyedCopy]
-        /// Copies another file counts. Kept whole and never folded, so one can
-        /// be counted here if the other file changes or disappears.
-        var shadowed: [UsageEvent]
-    }
-
-    /// One file's copy of one reply, as registered in `best` / `others`.
-    private struct KeyedCopy {
-        var key: ReplyKey
-        var timestamp: Date
-    }
-
     /// A registered copy of a reply, by file ID.
     private struct Slot {
         var timestamp: Date
@@ -93,7 +70,7 @@ public final class SessionCorpusIndex {
     }
 
     /// How long individual events are kept before being folded into
-    /// ``HistoricalModelUsage`` totals. Must cover the longest per-event
+    /// ``DailyUsageCell`` totals. Must cover the longest per-event
     /// query, so it is derived from both: every ``TimeWindow`` and
     /// ``LocalLogUsageStore/localHistoryDays`` (8 days). A new, longer window
     /// case widens retention automatically instead of silently
@@ -155,12 +132,35 @@ public final class SessionCorpusIndex {
         category: "RebuildPerf"
     )
 
+    /// Minimum time between two cache writes while the index keeps changing.
+    /// The first scan writes at once, without waiting for this.
+    public static let defaultCacheWriteInterval: TimeInterval = 300
+
+    private static let logger = Logger(subsystem: "de.bitgrip.claude-stats", category: "SessionCorpusCache")
+
     private let configDirectory: URL
     private let retention: TimeInterval
+    /// Local days the charts cover. See ``windowFileCutoff(now:)``.
+    private let windowDays: Int
     private let calendar: Calendar
     private let nowProvider: @Sendable () -> Date
     /// Parse seam, injectable so tests can count which files get reparsed.
     private let parseFile: (URL) -> SessionLogParser.ParseResult
+
+    private let cache: SessionCorpusCache?
+    private let cacheWriteInterval: TimeInterval
+    /// Told about a failed cache write. The app keeps working without a cache,
+    /// so the default only logs.
+    private let cacheWriteFailed: @Sendable (Error) -> Void
+    /// Runs the cache writes, off whichever queue the index is confined to.
+    private let cacheWriteQueue = DispatchQueue(
+        label: "de.bitgrip.claude-stats.session-cache-write",
+        qos: .utility
+    )
+    /// Whether the files differ from what the last cache write (or the cache
+    /// loaded at launch) holds.
+    private var cacheIsStale = false
+    private var lastCacheWrite: Date?
 
     private var files: [String: CachedFile] = [:]
 
@@ -198,7 +198,9 @@ public final class SessionCorpusIndex {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         parser: SessionLogParser = SessionLogParser(),
         retention: TimeInterval = SessionCorpusIndex.defaultRetention,
+        windowDays: Int = LocalLogUsageStore.chartWindowDays,
         calendar: Calendar = .current,
+        cache: SessionCorpusCache? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         let directory = try ClaudeConfigDirectory.resolve(environment: environment)
@@ -206,7 +208,9 @@ public final class SessionCorpusIndex {
             configDirectory: directory,
             parser: parser,
             retention: retention,
+            windowDays: windowDays,
             calendar: calendar,
+            cache: cache,
             now: now
         )
     }
@@ -215,21 +219,31 @@ public final class SessionCorpusIndex {
         configDirectory: URL,
         parser: SessionLogParser = SessionLogParser(),
         retention: TimeInterval = SessionCorpusIndex.defaultRetention,
+        windowDays: Int = LocalLogUsageStore.chartWindowDays,
         calendar: Calendar = .current,
+        cache: SessionCorpusCache? = nil,
+        cacheWriteInterval: TimeInterval = SessionCorpusIndex.defaultCacheWriteInterval,
+        cacheWriteFailed: (@Sendable (Error) -> Void)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         parseFile: ((URL) -> SessionLogParser.ParseResult)? = nil
     ) {
         self.configDirectory = configDirectory
         self.retention = retention
+        self.windowDays = windowDays
         self.calendar = calendar
+        self.cache = cache
+        self.cacheWriteInterval = cacheWriteInterval
+        self.cacheWriteFailed = cacheWriteFailed ?? { error in
+            Self.logger.error("Could not write the session cache: \(String(describing: error), privacy: .public)")
+        }
         self.nowProvider = now
         self.parseFile = parseFile ?? { parser.parse(fileAt: $0) }
     }
 
     /// Bring the index up to date with the on-disk corpus and return a store
     /// snapshot. Reparses only files whose (modification date, size) changed;
-    /// drops entries for deleted files; folds events that aged past the
-    /// retention cutoff since the last rebuild.
+    /// drops entries for deleted files and files that left the chart window;
+    /// folds events that aged past the retention cutoff since the last rebuild.
     ///
     /// - Parameter batch: the watcher batch that triggered this rebuild, when
     ///   there is one. Given a batch, only the `.jsonl` paths it names are
@@ -246,25 +260,85 @@ public final class SessionCorpusIndex {
     public func rebuild(changed batch: FileChangeBatch? = nil) -> LocalLogUsageStore {
         let now = nowProvider()
         let cutoff = now.addingTimeInterval(-retention)
+        let fileCutoff = windowFileCutoff(now: now)
 
         if let batch,
            hasScannedFullCorpus,
            !batch.requiresFullRescan,
            !batch.containsRemovedOrRenamedDirectory {
-            scan(changes: batch.contentChanges(withExtension: "jsonl"), before: cutoff)
+            scan(changes: batch.contentChanges(withExtension: "jsonl"), before: cutoff, fileCutoff: fileCutoff)
         } else {
-            scanFullCorpus(before: cutoff)
+            scanFullCorpus(before: cutoff, fileCutoff: fileCutoff)
         }
 
-        return assembleSnapshot()
+        let snapshot = assembleSnapshot()
+        writeCacheIfDue(now: now)
+        return snapshot
+    }
+
+    /// Files last modified before this are not read. The start of the oldest
+    /// charted day (see ``LocalLogUsageStore/dailyUsage(days:)``) less one day
+    /// of margin, for a clock that is a little off between the writer of a
+    /// line and the writer of the file date. Reads everything when the
+    /// calendar cannot step back that far.
+    func windowFileCutoff(now: Date) -> Date {
+        guard let windowStart = LocalLogUsageStore.windowStart(days: windowDays, endingAt: now, calendar: calendar),
+              let cutoff = calendar.date(byAdding: .day, value: -1, to: windowStart)
+        else { return .distantPast }
+        return cutoff
+    }
+
+    // MARK: - Cache
+
+    /// Starts the first scan from the cached entries. Anything unusable in the
+    /// cache leaves the index empty, so every file is parsed.
+    private func loadCache() {
+        guard let cache else { return }
+        guard let cached = cache.load() else {
+            cacheIsStale = true
+            return
+        }
+        for path in cached.keys.sorted() {
+            guard let entry = cached[path] else { continue }
+            files[path] = entry
+            // Entries were written consistent with one registry, so building
+            // it from their copies needs no ownership changes applied.
+            var changes = OwnershipChanges()
+            updateRegistry(file: fileID(for: path), from: [], to: entry.copies, changes: &changes)
+        }
+    }
+
+    /// Hands the current files to the cache writer when they changed and the
+    /// last write is at least ``cacheWriteInterval`` old. A failed write is
+    /// not retried before the next interval.
+    private func writeCacheIfDue(now: Date) {
+        guard let cache, cacheIsStale else { return }
+        if let lastCacheWrite {
+            let elapsed = now.timeIntervalSince(lastCacheWrite)
+            if elapsed >= 0, elapsed < cacheWriteInterval { return }
+        }
+        cacheIsStale = false
+        lastCacheWrite = now
+        let snapshot = files
+        let failed = cacheWriteFailed
+        cacheWriteQueue.async {
+            do { try cache.write(snapshot) } catch { failed(error) }
+        }
+    }
+
+    /// Blocks until every queued cache write has finished. For tests.
+    func waitForCacheWrites() {
+        cacheWriteQueue.sync {}
     }
 
     // MARK: - Scanning
 
     /// Enumerate and stat every session file under `projects/`, reparsing the
     /// ones whose (modification date, size) moved and dropping entries for the
-    /// ones that are gone. Rebuilds ``orderedPaths`` from the enumeration.
-    private func scanFullCorpus(before cutoff: Date) {
+    /// ones that are gone or older than `fileCutoff`. Rebuilds
+    /// ``orderedPaths`` from the enumeration.
+    private func scanFullCorpus(before cutoff: Date, fileCutoff: Date) {
+        if !hasScannedFullCorpus { loadCache() }
         var seen = Set<String>()
         // Scan order, retained: `sessionFileURLs` already yields paths sorted, so
         // this *is* the deterministic assembly order the snapshot loop needs.
@@ -278,6 +352,8 @@ public final class SessionCorpusIndex {
                   let modificationDate = values.contentModificationDate,
                   let fileSize = values.fileSize
             else { continue }  // vanished mid-scan; next rebuild sees the truth
+            // Left out of `seen`, so a cached entry for it is dropped below.
+            guard modificationDate >= fileCutoff else { continue }
             let path = url.path
             seen.insert(path)
             scannedPaths.append(path)
@@ -325,7 +401,7 @@ public final class SessionCorpusIndex {
     /// no `stat`, no enumeration — and files just reparsed above were folded on
     /// the way in, so the sweep finds nothing left to fold for them and can't
     /// double-count.
-    private func scan(changes: [FileChange], before cutoff: Date) {
+    private func scan(changes: [FileChange], before cutoff: Date, fileCutoff: Date) {
         let scopedScan = Self.signposter.beginInterval("ScopedScan", id: Self.signposter.makeSignpostID())
         var reparsedCount = 0
         var removedCount = 0
@@ -347,6 +423,13 @@ public final class SessionCorpusIndex {
                 continue
             }
 
+            // Touched, but last written before the chart window: same as gone.
+            guard modificationDate >= fileCutoff else {
+                if drop(path: path, before: cutoff) { removedCount += 1 }
+                remove(path: path)
+                continue
+            }
+
             if let cached = files[path],
                cached.modificationDate == modificationDate,
                cached.fileSize == fileSize {
@@ -362,12 +445,22 @@ public final class SessionCorpusIndex {
             reparsedCount += 1
         }
 
+        // Files the window moved past while the app ran leave the index, as
+        // the next launch's full scan would leave them out.
+        var aged: [String] = []
         for path in orderedPaths {
-            guard var cached = files[path],
-                  cached.recentEvents.contains(where: { $0.timestamp < cutoff })
-            else { continue }
+            guard var cached = files[path] else { continue }
+            if cached.modificationDate < fileCutoff {
+                aged.append(path)
+                continue
+            }
+            guard cached.recentEvents.contains(where: { $0.timestamp < cutoff }) else { continue }
             foldAgedEvents(of: &cached, before: cutoff)
             files[path] = cached
+        }
+        for path in aged {
+            if drop(path: path, before: cutoff) { removedCount += 1 }
+            remove(path: path)
         }
 
         Self.signposter.endInterval(
@@ -386,6 +479,7 @@ public final class SessionCorpusIndex {
         fileSize: Int,
         before cutoff: Date
     ) {
+        cacheIsStale = true
         let reparse = Self.signposter.beginInterval("Reparse", id: Self.signposter.makeSignpostID())
         let result = parseFile(url)
         Self.signposter.endInterval(
@@ -418,7 +512,6 @@ public final class SessionCorpusIndex {
             modificationDate: modificationDate,
             fileSize: fileSize,
             recentEvents: counted,
-            foldedByModel: [:],
             dailyCells: [:],
             skippedCount: result.skippedLines.count,
             skippedSamples: Array(result.skippedLines.prefix(Self.skippedSampleLimit)),
@@ -592,6 +685,7 @@ public final class SessionCorpusIndex {
     @discardableResult
     private func drop(path: String, before cutoff: Date) -> Bool {
         guard let entry = files.removeValue(forKey: path) else { return false }
+        cacheIsStale = true
         let id = fileID(for: path)
         var changes = OwnershipChanges()
         for copy in entry.copies { unregister(copy, file: id, changes: &changes) }
@@ -599,26 +693,23 @@ public final class SessionCorpusIndex {
         return true
     }
 
-    /// Move `entry`'s events older than `cutoff` into its historical totals.
+    /// Move `entry`'s events older than `cutoff` into its daily cells.
     private func foldAgedEvents(of entry: inout CachedFile, before cutoff: Date) {
         // Both `inout` arguments must come from independent locals: passing
-        // `&entry.recentEvents` and `&entry.foldedByModel` directly lets the
+        // `&entry.recentEvents` and `&entry.dailyCells` directly lets the
         // release optimizer collapse them onto one base pointer and trip a runtime
         // exclusivity trap. Do not inline these back into the call.
         var recentEvents = entry.recentEvents
-        var foldedByModel = entry.foldedByModel
         var dailyCells = entry.dailyCells
         let fold = Self.signposter.beginInterval("Fold", id: Self.signposter.makeSignpostID())
         Self.fold(
             events: &recentEvents,
-            into: &foldedByModel,
-            daily: &dailyCells,
+            into: &dailyCells,
             before: cutoff,
             calendar: calendar
         )
         Self.signposter.endInterval("Fold", fold, "events: \(recentEvents.count)")
         entry.recentEvents = recentEvents
-        entry.foldedByModel = foldedByModel
         entry.dailyCells = dailyCells
     }
 
@@ -718,7 +809,6 @@ public final class SessionCorpusIndex {
         let assembly = Self.signposter.beginInterval("SnapshotAssembly", id: Self.signposter.makeSignpostID())
         var events: [UsageEvent] = []
         var skipped: [ClaudeStatsError] = []
-        var historical: [String?: HistoricalModelUsage] = [:]
         var dailyCells: [DailyUsageCell: DailyUsageTotals] = [:]
         // Walked in `orderedPaths` order — sorted by path, whether a full scan
         // laid it down from `SessionLogParser.sessionFileURLs` or a scoped scan
@@ -730,9 +820,6 @@ public final class SessionCorpusIndex {
             guard let entry = files[path] else { continue }
             events.append(contentsOf: entry.recentEvents)
             skipped.append(contentsOf: entry.skippedSamples)
-            for (modelID, total) in entry.foldedByModel {
-                historical[modelID, default: HistoricalModelUsage()].merge(total)
-            }
             for (cell, totals) in entry.dailyCells {
                 dailyCells[cell, default: DailyUsageTotals()].merge(totals)
             }
@@ -740,14 +827,13 @@ public final class SessionCorpusIndex {
         let store = LocalLogUsageStore(
             events: events,
             skippedLines: skipped,
-            historicalByModel: historical,
             historicalDailyCells: dailyCells,
             calendar: calendar,
             now: nowProvider
         )
         Self.signposter.endInterval(
             "SnapshotAssembly", assembly,
-            "events: \(events.count), models: \(historical.count)"
+            "events: \(events.count), days: \(dailyCells.count)"
         )
         return store
     }
@@ -758,14 +844,13 @@ public final class SessionCorpusIndex {
         files.values.reduce(0) { $0 + $1.skippedCount }
     }
 
-    /// Move every event older than `cutoff` from `events` into `folded`.
+    /// Move every event older than `cutoff` from `events` into `daily`.
     /// Parse order within one file is chronological in practice, but a strict
     /// prefix split would silently retain any out-of-order stragglers, so this
     /// partitions by timestamp instead.
     private static func fold(
         events: inout [UsageEvent],
-        into folded: inout [String?: HistoricalModelUsage],
-        daily: inout [DailyUsageCell: DailyUsageTotals],
+        into daily: inout [DailyUsageCell: DailyUsageTotals],
         before cutoff: Date,
         calendar: Calendar
     ) {
@@ -774,7 +859,6 @@ public final class SessionCorpusIndex {
         var days = LocalDayResolver(calendar: calendar)
         for event in events {
             if event.timestamp < cutoff {
-                folded[event.modelID, default: HistoricalModelUsage()].fold(event)
                 if DailyUsageTotals.countsTowardsDailyHistory(event) {
                     let cell = DailyUsageCell(
                         day: days.day(for: event.timestamp),

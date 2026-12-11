@@ -88,9 +88,8 @@ private extension UnsafeBufferPointer where Element == UInt8 {
 /// Token count and estimated spend for one model, over a fixed window.
 ///
 /// Not what the popover draws: its "By model" block stacks
-/// ``DailyUsageHistory/byModelFamily`` over thirty days. This is the data
-/// layer's own per-model query, and the only reader of the retention fold's
-/// ``HistoricalModelUsage`` totals.
+/// ``DailyUsageHistory/byModelFamily`` over thirty days. No store query returns
+/// these rows any more; the type remains as a plain per-model value.
 public struct ModelUsage: Sendable, Hashable, Codable, Identifiable {
     /// Raw model ID as it appears in the JSONL, e.g. `claude-sonnet-5`.
     public let modelID: String

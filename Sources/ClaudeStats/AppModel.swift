@@ -98,10 +98,17 @@ final class AppModel: ObservableObject {
     /// The single local reading the popover has, since the two blocks replaced
     /// the five-hour legend, the fixed-24h model rows and the `Today` spend
     /// figure: one window, one hover rule, one query. Empty until the first
-    /// reload, and on a Mac with no local history at all — the sections draw an
-    /// empty state rather than a flat line through zero.
+    /// scan of the session logs ends (see ``isLoadingLocalHistory``), and on a
+    /// Mac with no local history at all. The sections draw a loading line in
+    /// the first case and an empty state in the second, rather than a flat line
+    /// through zero.
     @Published private(set) var dailyHistory: DailyUsageHistory = .empty
     @Published private(set) var usingSampleData: Bool
+    /// `true` from launch until the first scan of the session logs hands over
+    /// its store, so the popover can say the history is loading instead of
+    /// drawing it as empty or as zeros. Never set again afterwards: later
+    /// rebuilds replace the history in place. The quota bars do not wait for it.
+    @Published private(set) var isLoadingLocalHistory: Bool
 
     /// Every account `cswap list --json` reported on the last poll, in cswap's
     /// slot order. Empty without cswap, when it is turned off, or when its
@@ -249,6 +256,7 @@ final class AppModel: ObservableObject {
         usageStore: any UsageStoring,
         promoNoticeProvider: any PromoNoticeProviding,
         usingSampleData: Bool = false,
+        loadingLocalHistory: Bool = false,
         updater: (any UpdaterControlling)? = nil,
         runsFromAppBundle: Bool = !BuildEnvironment.isDevelopmentBuild,
         defaults: UserDefaults = .standard,
@@ -259,6 +267,7 @@ final class AppModel: ObservableObject {
         self.usageStore = usageStore
         self.promoNoticeProvider = promoNoticeProvider
         self.usingSampleData = usingSampleData
+        self.isLoadingLocalHistory = loadingLocalHistory
         self.updater = updater
         self.runsFromAppBundle = runsFromAppBundle
         self.defaults = defaults
@@ -418,6 +427,7 @@ final class AppModel: ObservableObject {
     /// failed load is not retried immediately, since the store hasn't changed.
     func updateUsageStore(_ newStore: any UsageStoring, localStats: LocalStatsLoad? = nil) {
         usageStore = newStore
+        isLoadingLocalHistory = false
         dailyHistoryDay = nil
         guard let localStats else {
             reloadLocalStats()
@@ -786,7 +796,7 @@ final class AppModel: ObservableObject {
     ///
     /// `nonisolated` because the rebuild queue reads it too — see
     /// ``LocalStatsLoad/load(from:calendar:now:)``.
-    nonisolated static let chartWindowDays = 30
+    nonisolated static let chartWindowDays = LocalLogUsageStore.chartWindowDays
 
     /// One query, because the popover now reads one window — and only when its
     /// answer can have changed.
@@ -808,6 +818,10 @@ final class AppModel: ObservableObject {
     ///
     /// A failed read is not cached, so the next call retries it.
     private func reloadLocalStats() {
+        // The store is a placeholder until the first scan hands over the real
+        // one, and reading it would publish an empty history as if it were
+        // the answer.
+        guard !isLoadingLocalHistory else { return }
         let today = calendar.startOfDay(for: now())
         guard dailyHistoryDay != today else { return }
         apply(LocalStatsLoad.load(from: usageStore, calendar: calendar, now: now()))
@@ -882,6 +896,16 @@ extension AppModel {
             quotaProvider: MockQuotaProvider(),
             usageStore: MockUsageStore(),
             promoNoticeProvider: MockPromoNoticeProvider(notices: [])
+        )
+    }
+
+    /// Launch state while the first scan of the session logs is still running.
+    static func previewLoadingHistory() -> AppModel {
+        AppModel(
+            quotaProvider: MockQuotaProvider(),
+            usageStore: LocalLogUsageStore(events: []),
+            promoNoticeProvider: MockPromoNoticeProvider(notices: []),
+            loadingLocalHistory: true
         )
     }
 

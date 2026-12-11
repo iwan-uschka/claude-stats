@@ -74,7 +74,7 @@ public struct TokenUsage: Sendable, Hashable, Codable {
 /// because ``SessionCorpusIndex`` holds one per reply of the whole corpus. At
 /// 64 bits, the chance that any two of three million distinct replies collide
 /// is about 2e-7.
-public struct ReplyKey: Sendable, Hashable, Comparable {
+public struct ReplyKey: Sendable, Hashable, Comparable, Codable {
     public let hash: UInt64
 
     public init(hash: UInt64) { self.hash = hash }
@@ -105,6 +105,18 @@ public struct ReplyKey: Sendable, Hashable, Comparable {
     }
 
     public static func < (lhs: ReplyKey, rhs: ReplyKey) -> Bool { lhs.hash < rhs.hash }
+
+    /// Stored as the signed integer with the same bits: a property list has no
+    /// unsigned 64-bit integer, and half of all hashes do not fit a signed one.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.hash = UInt64(bitPattern: try container.decode(Int64.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(Int64(bitPattern: hash))
+    }
 }
 
 /// One assistant reply from the session JSONLs (the earliest of the lines that
@@ -114,7 +126,7 @@ public struct ReplyKey: Sendable, Hashable, Comparable {
 /// Only `assistant` lines carrying a `message.usage` object become events —
 /// `user`, `attachment`, `system`, `summary`, `queue-operation`, and the other
 /// bookkeeping line types have no token counts to attribute.
-public struct UsageEvent: Sendable, Hashable {
+public struct UsageEvent: Sendable, Hashable, Codable {
     /// The line's `timestamp`, parsed from ISO8601.
     public let timestamp: Date
 

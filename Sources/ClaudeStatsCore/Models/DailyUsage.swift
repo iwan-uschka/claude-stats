@@ -9,7 +9,7 @@ import Foundation
 /// version doesn't recognise still has to count towards the day's total.
 /// ``DailyUsageHistory`` maps IDs to families at query time, where an unknown
 /// one becomes the `nil` family rather than disappearing.
-public struct DailyUsageCell: Sendable, Hashable {
+public struct DailyUsageCell: Sendable, Hashable, Codable {
     /// Local midnight of the day the event fell in, per the calendar of
     /// whichever store or index built the cell.
     public var day: Date
@@ -28,12 +28,7 @@ public struct DailyUsageCell: Sendable, Hashable {
 }
 
 /// Tokens and estimated cost summed over some set of events.
-///
-/// ``HistoricalModelUsage`` carries the same two sums plus a `latestTimestamp`
-/// it needs for `modelUsage`'s "newest raw ID wins per family" rule. A daily
-/// cell has no such tie to break — the day *is* the ordering — so it gets the
-/// smaller type rather than an extra field nothing reads.
-public struct DailyUsageTotals: Sendable, Hashable {
+public struct DailyUsageTotals: Sendable, Hashable, Codable {
     public var usage: TokenUsage
     public var estimatedCostUSD: Double
 

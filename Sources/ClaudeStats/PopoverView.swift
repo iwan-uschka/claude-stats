@@ -605,7 +605,13 @@ struct PopoverView: View {
             Text(title)
                 .font(PopoverMetrics.sectionTitleFont)
 
-            if model.dailyHistory.isEmpty {
+            if model.isLoadingLocalHistory {
+                // Not "No local usage yet": the first scan is still reading
+                // the session logs, so nothing is known about the history.
+                Text("Reading session logs…")
+                    .font(PopoverMetrics.captionFont)
+                    .foregroundStyle(.secondary)
+            } else if model.dailyHistory.isEmpty {
                 // A flat line through zero would read as "you stopped working"
                 // rather than "there is nothing here yet".
                 Text("No local usage yet")

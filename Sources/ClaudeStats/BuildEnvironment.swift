@@ -15,4 +15,18 @@ enum BuildEnvironment {
     /// Shared label suffix for dev-build UI markers (tooltip, accessibility
     /// description) so the wording doesn't drift between call sites.
     static let devBuildSuffix = " (dev)"
+
+    /// The version a parsed-session cache is tied to. A packaged build uses its
+    /// marketing version and build number. A dev binary has no stable version,
+    /// so it uses the executable's modification date, which a rebuild moves.
+    static var cacheVersion: String {
+        let info = Bundle.main.infoDictionary
+        if !isDevelopmentBuild,
+           let version = info?["CFBundleShortVersionString"] as? String {
+            return "\(version) (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        }
+        let modified = Bundle.main.executableURL
+            .flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        return "dev-\(modified?.timeIntervalSince1970 ?? 0)"
+    }
 }

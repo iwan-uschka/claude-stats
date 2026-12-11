@@ -236,8 +236,6 @@ public struct MockPromoNoticeProvider: PromoNoticeProviding {
 /// In-memory ``UsageStoring`` returning plausible static data.
 public struct MockUsageStore: UsageStoring {
     public var breakdowns: [TimeWindow: EntrypointBreakdown]
-    public var modelUsageLast24h: [ModelUsage]
-    public var modelUsageAllTime: [ModelUsage]
     public var costToday: Double
     /// Calendar and clock behind ``dailyUsage(days:)``'s day boundaries — the
     /// only member of this mock whose answer depends on "when", so they are
@@ -247,15 +245,11 @@ public struct MockUsageStore: UsageStoring {
 
     public init(
         breakdowns: [TimeWindow: EntrypointBreakdown] = MockUsageStore.sampleBreakdowns,
-        modelUsageLast24h: [ModelUsage] = MockUsageStore.sampleModelUsage,
-        modelUsageAllTime: [ModelUsage]? = nil,
         costToday: Double = MockUsageStore.sampleCostToday,
         calendar: Calendar = .current,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.breakdowns = breakdowns
-        self.modelUsageLast24h = modelUsageLast24h
-        self.modelUsageAllTime = modelUsageAllTime ?? modelUsageLast24h
         self.costToday = costToday
         self.calendar = calendar
         self.now = now
@@ -263,10 +257,6 @@ public struct MockUsageStore: UsageStoring {
 
     public func entrypointBreakdown(for window: TimeWindow) throws -> EntrypointBreakdown {
         breakdowns[window] ?? .empty(window: window)
-    }
-
-    public func modelUsage(last24h: Bool) throws -> [ModelUsage] {
-        last24h ? modelUsageLast24h : modelUsageAllTime
     }
 
     public func estimatedCostToday() throws -> Double { costToday }
@@ -360,56 +350,9 @@ public struct MockUsageStore: UsageStoring {
         ),
     ]
 
-    /// Per-model fixture for ``modelUsage(last24h:)``. No longer drawn anywhere
-    /// — the popover's "By model" block stacks ``sampleDailyUsage(days:)``'s
-    /// families instead — so this exercises the query, not a layout.
-    public static let sampleModelUsage: [ModelUsage] = [
-        ModelUsage(
-            modelID: "claude-sonnet-5",
-            usage: TokenUsage(
-                inputTokens: 12_000,
-                outputTokens: 88_000,
-                cacheCreationInputTokens: 200_000,
-                cacheReadInputTokens: 1_800_000
-            ),
-            estimatedCostUSD: 3.15
-        ),
-        ModelUsage(
-            modelID: "claude-opus-5",
-            usage: TokenUsage(
-                inputTokens: 2_000,
-                outputTokens: 8_000,
-                cacheCreationInputTokens: 20_000,
-                cacheReadInputTokens: 150_000
-            ),
-            estimatedCostUSD: 2.70
-        ),
-        ModelUsage(
-            modelID: "claude-haiku-4-5",
-            usage: TokenUsage(
-                inputTokens: 5_000,
-                outputTokens: 35_000,
-                cacheCreationInputTokens: 100_000,
-                cacheReadInputTokens: 500_000
-            ),
-            estimatedCostUSD: 0.19
-        ),
-        ModelUsage(
-            modelID: "claude-fable-5",
-            usage: TokenUsage(
-                inputTokens: 1_000,
-                outputTokens: 4_000,
-                cacheCreationInputTokens: 10_000,
-                cacheReadInputTokens: 75_000
-            ),
-            estimatedCostUSD: 0.08
-        ),
-    ]
-
     /// Deterministic daily history for previews and for the no-logs sample
     /// mode: a weekly rhythm with quiet weekends, split across sources and
-    /// models in the same proportions as ``sampleBreakdowns`` and
-    /// ``sampleModelUsage``.
+    /// models in the same proportions as ``sampleBreakdowns``.
     ///
     /// No RNG and no dependence on the real date beyond the day boundaries, so
     /// a SwiftUI preview redrawn twice draws the same chart twice. The source

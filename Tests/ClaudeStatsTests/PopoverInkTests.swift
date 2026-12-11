@@ -132,6 +132,26 @@ final class PopoverInkTests: XCTestCase {
         }
     }
 
+    // MARK: - Loading line
+
+    /// "Reading session logs…" and "No local usage yet" are different lines, and
+    /// the popover shows the first until the first scan ends. Measured as a
+    /// difference in the render, since the text is unreachable from a `View` value.
+    // breaks-if: the usage block stops branching on isLoadingLocalHistory
+    func testTheLoadingPopoverDiffersFromTheEmptyHistoryPopover() throws {
+        for (name, appearance, card) in Self.cards {
+            let loading = try render(AppModel.previewLoadingHistory(), appearance: appearance, card: card)
+            let empty = try render(AppModel.previewEmpty(), appearance: appearance, card: card)
+
+            let same = loading.width == empty.width
+                && loading.height == empty.height
+                && loading.luminance == empty.luminance
+            XCTAssertFalse(same, "the loading popover is drawn like an empty history on the \(name) card")
+            XCTAssertTrue(AppModel.previewLoadingHistory().isLoadingLocalHistory)
+            XCTAssertFalse(AppModel.previewEmpty().isLoadingLocalHistory)
+        }
+    }
+
     // MARK: - Measuring
 
     private func render(_ model: AppModel, appearance: NSAppearance.Name, card: Color) throws -> PopoverPixels.Bitmap {

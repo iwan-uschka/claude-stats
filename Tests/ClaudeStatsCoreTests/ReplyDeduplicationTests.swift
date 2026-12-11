@@ -93,12 +93,11 @@ final class ReplyDeduplicationTests: XCTestCase {
     }
 
     /// Everything the snapshot reports, reduced to what must not depend on how
-    /// the index got there: per-event data, folded totals per model and per
+    /// the index got there: per-event data and folded totals per
     /// day. Event order is left out on purpose, a promoted copy lands at the
     /// end of its file's events.
     private struct Totals: Equatable {
         var events: [String]
-        var byModel: [String: TokenUsage]
         var daily: [String: TokenUsage]
         var grandTotal: Int
     }
@@ -107,15 +106,13 @@ final class ReplyDeduplicationTests: XCTestCase {
         let events = store.events.map {
             "\($0.timestamp.timeIntervalSince1970)|\($0.entrypoint?.rawValue ?? "-")|\($0.modelID ?? "-")|\($0.usage)"
         }.sorted()
-        var byModel: [String: TokenUsage] = [:]
-        for (model, total) in store.historicalByModel { byModel[model ?? "-"] = total.usage }
         var daily: [String: TokenUsage] = [:]
         for (cell, total) in store.historicalDailyCells {
             daily["\(cell.day.timeIntervalSince1970)|\(cell.modelID ?? "-")|\(cell.entrypoint?.rawValue ?? "-")"] = total.usage
         }
         let grandTotal = store.events.reduce(0) { $0 + $1.usage.totalTokens }
-            + store.historicalByModel.values.reduce(0) { $0 + $1.usage.totalTokens }
-        return Totals(events: events, byModel: byModel, daily: daily, grandTotal: grandTotal)
+            + store.historicalDailyCells.values.reduce(0) { $0 + $1.usage.totalTokens }
+        return Totals(events: events, daily: daily, grandTotal: grandTotal)
     }
 
     private func tokens(_ store: LocalLogUsageStore) -> Int { totals(of: store).grandTotal }
@@ -453,7 +450,9 @@ final class ReplyDeduplicationTests: XCTestCase {
         // Each write gets its own strictly later mtime. The index skips a file
         // whose mtime and size match its cache, and a rewrite can keep the size,
         // so a coarse filesystem clock would otherwise hide the change.
-        var fileStamp = Date(timeIntervalSince1970: 1_700_000_000)
+        // Dated after the frozen clock ever gets, so the chart-window file cutoff
+        // never skips a file here: this test is about counting, not about the cutoff.
+        var fileStamp = Date(timeIntervalSince1970: 2_000_000_000)
         for seed in 1...12 {
             var random = SeededGenerator(state: UInt64(seed))
             for name in names { try? FileManager.default.removeItem(at: projectDirectory.appendingPathComponent("\(name).jsonl")) }

@@ -264,12 +264,6 @@ public protocol UsageStoring: Sendable {
     /// in one pass over the widest window's events instead.
     func entrypointBreakdowns(for windows: [TimeWindow]) throws -> [TimeWindow: EntrypointBreakdown]
 
-    /// Per-model tokens and cost.
-    /// - Parameter last24h: `true` for a fixed 24-hour window; `false` for all
-    ///   locally-known history, which is the half that reads the retention
-    ///   fold's ``HistoricalModelUsage`` totals back.
-    func modelUsage(last24h: Bool) throws -> [ModelUsage]
-
     /// Estimated spend in USD since local midnight.
     func estimatedCostToday() throws -> Double
 

@@ -33,6 +33,11 @@ final class SessionCorpusIndexTests: XCTestCase {
 
     // MARK: - Fixture helpers
 
+    /// Tokens held in the folded daily cells, i.e. what aged out of the retained events.
+    private func foldedTokens(_ store: LocalLogUsageStore) -> Int {
+        store.historicalDailyCells.values.reduce(0) { $0 + $1.usage.totalTokens }
+    }
+
     private var configDirectory: URL!
     private var projectDirectory: URL!
 
@@ -196,11 +201,11 @@ final class SessionCorpusIndexTests: XCTestCase {
 
     // MARK: - Retention folding
 
-    func testOldEventsFoldIntoHistoricalTotals() throws {
-        // One event well inside retention, one far outside (30 days).
+    func testOldEventsFoldIntoDailyCells() throws {
+        // One event well inside retention, one far outside (20 days, still inside the chart window).
         _ = try writeSession("a", lines: [
             assistantLine(hoursAgo: 1, inputTokens: 100, outputTokens: 50),
-            assistantLine(hoursAgo: 30 * 24, inputTokens: 1000, outputTokens: 500),
+            assistantLine(hoursAgo: 20 * 24, inputTokens: 1000, outputTokens: 500),
         ])
         let clock = Clock(Self.referenceNow)
         let counter = ParseCounter()
@@ -208,17 +213,8 @@ final class SessionCorpusIndexTests: XCTestCase {
 
         let store = index.rebuild()
         XCTAssertEqual(store.events.count, 1, "pre-cutoff event must not stay in the event array")
-        let folded = try XCTUnwrap(store.historicalByModel["claude-sonnet-5"])
-        XCTAssertEqual(folded.usage.totalTokens, 1500)
-
-        // All-time model usage still sees both events' tokens.
-        let allTime = try store.modelUsage(last24h: false)
-        XCTAssertEqual(allTime.count, 1)
-        XCTAssertEqual(allTime[0].tokens, 1650)
-        // Rolling windows only see the retained event.
-        let last24h = try store.modelUsage(last24h: true)
-        XCTAssertEqual(last24h.count, 1)
-        XCTAssertEqual(last24h[0].tokens, 150)
+        XCTAssertEqual(foldedTokens(store), 1500)
+        XCTAssertEqual(try store.dailyUsage(days: 30).total.reduce(0) { $0 + $1.totalTokens }, 1650)
     }
 
     func testEventsAgingPastCutoffFoldWithoutReparse() throws {
@@ -229,7 +225,7 @@ final class SessionCorpusIndexTests: XCTestCase {
 
         var store = index.rebuild()
         XCTAssertEqual(store.events.count, 1)
-        XCTAssertTrue(store.historicalByModel.isEmpty)
+        XCTAssertTrue(store.historicalDailyCells.isEmpty)
 
         // 10 days later, the file untouched: the event is past the 8-day
         // retention and must fold — without the file being reparsed.
@@ -238,33 +234,32 @@ final class SessionCorpusIndexTests: XCTestCase {
         store = index.rebuild()
         XCTAssertEqual(counter.parsedPaths, [])
         XCTAssertTrue(store.events.isEmpty)
-        XCTAssertEqual(store.historicalByModel["claude-sonnet-5"]?.usage.totalTokens, 150)
+        XCTAssertEqual(foldedTokens(store), 150)
 
         // And it must not be counted twice across further rebuilds.
         store = index.rebuild()
-        XCTAssertEqual(store.historicalByModel["claude-sonnet-5"]?.usage.totalTokens, 150)
-        XCTAssertEqual(try store.modelUsage(last24h: false).first?.tokens, 150)
+        XCTAssertEqual(foldedTokens(store), 150)
     }
 
     func testReparseAfterFoldDoesNotDoubleCount() throws {
         // Old event already folded; then the file changes (append) and gets
         // fully reparsed — the fold must be rebuilt from scratch, not added on top.
-        let url = try writeSession("a", lines: [assistantLine(hoursAgo: 30 * 24, inputTokens: 1000, outputTokens: 500)])
+        let url = try writeSession("a", lines: [assistantLine(hoursAgo: 20 * 24, inputTokens: 1000, outputTokens: 500)])
         let clock = Clock(Self.referenceNow)
         let counter = ParseCounter()
         let index = makeIndex(clock: clock, counter: counter)
         var store = index.rebuild()
-        XCTAssertEqual(store.historicalByModel["claude-sonnet-5"]?.usage.totalTokens, 1500)
+        XCTAssertEqual(foldedTokens(store), 1500)
 
         let lines = [
-            assistantLine(hoursAgo: 30 * 24, inputTokens: 1000, outputTokens: 500),
+            assistantLine(hoursAgo: 20 * 24, inputTokens: 1000, outputTokens: 500),
             assistantLine(hoursAgo: 1, inputTokens: 100, outputTokens: 50),
         ]
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
 
         store = index.rebuild()
-        XCTAssertEqual(store.historicalByModel["claude-sonnet-5"]?.usage.totalTokens, 1500)
-        XCTAssertEqual(try store.modelUsage(last24h: false).first?.tokens, 1650)
+        XCTAssertEqual(foldedTokens(store), 1500)
+        XCTAssertEqual(try store.dailyUsage(days: 30).total.reduce(0) { $0 + $1.totalTokens }, 1650)
     }
 
     // MARK: - Daily history
@@ -372,43 +367,8 @@ final class SessionCorpusIndexTests: XCTestCase {
         XCTAssertEqual(history.bySource[.vscode]?.first?.totalTokens, 3000)
     }
 
-    func testHistoricalTotalsMatchFullParseAcrossModels() throws {
-        _ = try writeSession("a", lines: [
-            assistantLine(hoursAgo: 30 * 24, model: "claude-opus-5", inputTokens: 10, outputTokens: 5),
-            assistantLine(hoursAgo: 20 * 24, model: "claude-sonnet-5", inputTokens: 100, outputTokens: 50),
-            assistantLine(hoursAgo: 1, model: "claude-sonnet-5", inputTokens: 1, outputTokens: 1),
-        ])
-        let clock = Clock(Self.referenceNow)
-        let index = makeIndex(clock: clock, counter: ParseCounter())
-        let incremental = try index.rebuild().modelUsage(last24h: false)
-
-        // Reference: the pre-existing full-parse path with the same clock.
-        let full = try LocalLogUsageStore(
-            configDirectory: configDirectory,
-            calendar: Self.utcCalendar,
-            now: { Self.referenceNow }
-        ).modelUsage(last24h: false)
-
-        XCTAssertEqual(incremental, full)
-    }
-
-    func testHistoricalTotalsMergeAcrossMultipleFiles() throws {
-        // Both events are past retention and share a model ID, so their folds
-        // must merge across files — including taking the max latestTimestamp.
-        _ = try writeSession("a", lines: [assistantLine(hoursAgo: 30 * 24, inputTokens: 1000, outputTokens: 500)])
-        _ = try writeSession("b", lines: [assistantLine(hoursAgo: 40 * 24, inputTokens: 2000, outputTokens: 1000)])
-        let clock = Clock(Self.referenceNow)
-        let index = makeIndex(clock: clock, counter: ParseCounter())
-
-        let store = index.rebuild()
-        XCTAssertTrue(store.events.isEmpty)
-        let merged = try XCTUnwrap(store.historicalByModel["claude-sonnet-5"])
-        XCTAssertEqual(merged.usage.totalTokens, 4500)
-        XCTAssertEqual(merged.latestTimestamp, Self.referenceNow.addingTimeInterval(-30 * 24 * 3600))
-    }
-
     func testRetentionCoversEveryPerEventQueryWindow() {
-        // Folded events only survive in per-model totals; every per-event
+        // Folded events only survive in daily cells; every per-event
         // query (rolling windows, plan-tier heuristic) must fit inside the
         // retention window or it silently under-reports.
         let longestWindow = TimeWindow.allCases.map(\.duration).max()!
@@ -661,12 +621,11 @@ final class SessionCorpusIndexTests: XCTestCase {
         let store = index.rebuild(changed: batch(change("a", flags: .modified)))
         XCTAssertEqual(counter.parsedPaths, [])
         XCTAssertTrue(store.events.isEmpty)
-        XCTAssertEqual(store.historicalByModel["claude-sonnet-5"]?.usage.totalTokens, 450)
+        XCTAssertEqual(foldedTokens(store), 450)
 
         // And not a second time on the next rebuild.
         XCTAssertEqual(
-            index.rebuild(changed: batch(change("a", flags: .modified)))
-                .historicalByModel["claude-sonnet-5"]?.usage.totalTokens,
+            foldedTokens(index.rebuild(changed: batch(change("a", flags: .modified)))),
             450
         )
     }
