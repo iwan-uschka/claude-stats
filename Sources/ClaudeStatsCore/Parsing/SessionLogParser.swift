@@ -280,7 +280,7 @@ public struct SessionLogParser: Sendable {
         for projects in projectsDirectories {
             appendSessionFiles(under: projects, to: &decorated)
         }
-        return sortedWithoutRepeats(decorated)
+        return sortedWithoutRepeats(&decorated)
     }
 
     private static func appendSessionFiles(under projects: URL, to decorated: inout [(path: String, url: URL)]) {
@@ -308,8 +308,13 @@ public struct SessionLogParser: Sendable {
     /// up as a periodic CPU spike; it now only runs it for a full scan (launch,
     /// dropped events, a vanished directory), so the sort is off the hot path
     /// but still on the one that decides startup cost.
-    private static func sortedWithoutRepeats(_ decorated: [(path: String, url: URL)]) -> [URL] {
-        var decorated = decorated
+    ///
+    /// Also drops repeats: after the sort, equal paths are adjacent, so one pass
+    /// that compares each path with the previous one keeps the first of each.
+    /// This relies on the enumerator returning symlink-resolved paths, so two
+    /// routes to one file compare equal. Sorts in place (`inout`), so the
+    /// caller's array is not copied before the sort.
+    private static func sortedWithoutRepeats(_ decorated: inout [(path: String, url: URL)]) -> [URL] {
         decorated.sort { $0.path < $1.path }
         var urls: [URL] = []
         urls.reserveCapacity(decorated.count)

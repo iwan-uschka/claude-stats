@@ -181,6 +181,7 @@ final class CswapSessionLogsTests: XCTestCase {
         XCTAssertEqual(CswapSessionLogs.watchedDirectory(homeDirectory: home)?.path, sessions.path)
     }
 
+    // breaks-if: watchedDirectory returns a path that exists but is a file, because it ignores isDirectory
     func testAFileWhereTheBackupDirectoryShouldBeIsNotWatched() throws {
         let backup = sessions.deletingLastPathComponent()
         try Data("x".utf8).write(to: backup)
@@ -243,6 +244,7 @@ final class CswapSessionLogsTests: XCTestCase {
         )
     }
 
+    // breaks-if: projectsDirectories raises or invents an entry when `sessions/` is missing or empty
     func testAMissingOrEmptySessionsDirectoryGivesNothing() throws {
         XCTAssertEqual(CswapSessionLogs.projectsDirectories(inSessionsDirectory: sessions), [])
 
@@ -250,6 +252,7 @@ final class CswapSessionLogsTests: XCTestCase {
         XCTAssertEqual(CswapSessionLogs.projectsDirectories(inSessionsDirectory: sessions), [])
     }
 
+    // breaks-if: projectsDirectories lists a `sessions` path that is a file instead of checking that it is a directory
     func testASessionsPathThatIsAFileGivesNothing() throws {
         try FileManager.default.createDirectory(
             at: sessions.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -312,6 +315,7 @@ final class CswapSessionLogsTests: XCTestCase {
         XCTAssertEqual(tokens(store), 150 + 1000)
     }
 
+    // breaks-if: the reply registry keys replies per root, so a reply copied into a session directory is counted once per copy
     func testTheSameReplyInTheConfigDirectoryAndASessionDirectoryCountsOnce() throws {
         try write([line(messageID: "m1")], to: mainProjects, name: "main")
         let account = try makeAccount("1-a@example.com")
@@ -320,7 +324,7 @@ final class CswapSessionLogsTests: XCTestCase {
         XCTAssertEqual(tokens(makeAppIndex().rebuild()), 150)
     }
 
-    // breaks-if: sessionFileURLs stops listing a file once when two roots reach it, so a `--share-history` account's logs are parsed and counted twice
+    // breaks-if: projectsDirectories follows a `--share-history` account's symbolic link to `projects`, so the config directory's logs are reached through a second root
     func testALinkedProjectsDirectoryCountsItsLogsOnceThroughTheConfigDirectory() throws {
         try write(
             [line(messageID: "m1"), line(messageID: "m2", hoursAgo: 2)],
@@ -369,6 +373,7 @@ final class CswapSessionLogsTests: XCTestCase {
         XCTAssertEqual(tokens(store), 450)
     }
 
+    // breaks-if: a missing `sessions/` changes what the config directory alone counts
     func testNoSessionsDirectoryLeavesTheTotalsAsTheyWere() throws {
         try write([line(messageID: "m1")], to: mainProjects, name: "main")
 
@@ -474,6 +479,7 @@ final class CswapSessionLogsTests: XCTestCase {
         )
     }
 
+    // breaks-if: a renamed session directory drops its logs, or counts them under both the old and the new name
     func testRenamingASessionDirectoryKeepsTheTotals() throws {
         let account = try makeAccount("1-a@example.com")
         try write([line(messageID: "m1"), line(messageID: "m2", hoursAgo: 30 * 24)], to: account, name: "run")
@@ -628,5 +634,17 @@ final class CswapSessionLogsTests: XCTestCase {
         XCTAssertEqual(urls.map(\.path), urls.map(\.path).sorted())
         XCTAssertEqual(urls.count, 3)
         XCTAssertEqual(SessionLogParser.sessionFileURLs(inProjectsDirectories: []), [])
+    }
+
+    // breaks-if: sessionFileURLs stops dropping a path that two roots both reach, so nested roots or a root handed in twice list a file twice
+    func testAFileReachedByTwoRootsIsListedOnce() throws {
+        let account = try makeAccount("1-a@example.com")
+        try write([line()], to: account, name: "run")
+
+        let urls = SessionLogParser.sessionFileURLs(
+            inProjectsDirectories: [account, account, account.deletingLastPathComponent()]
+        )
+
+        XCTAssertEqual(urls.count, 1)
     }
 }

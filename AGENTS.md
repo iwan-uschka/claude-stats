@@ -99,7 +99,9 @@ Two independent tiers, deliberately decoupled:
        [claude-swap](https://github.com/realiti4/claude-swap)'s `cswap` polls
        `/api/oauth/usage` with each account's own token, so its reading is
        right for the active account from the first poll.
-       - **Only `cswap list --json` is read**, run as a subprocess.
+       - **Only `cswap list --json` is read for quota**, run as a subprocess.
+         (The session logs of `cswap run` are a separate, disk-only read; see
+         below.)
          `schemaVersion: 1`, additive contract: unknown fields are ignored,
          any other version is refused. The app never calls the endpoint
          itself and never reads `~/.claude-swap-backup/cache/usage.json`
@@ -147,13 +149,16 @@ Two independent tiers, deliberately decoupled:
            that exists, because FSEvents reports nothing for a path that did not
            exist when the watch began. The app delegate checks every 30 s
            whether that directory changed (`CswapSessionLogs.watchedDirectory()`)
-           and restarts the watch when it did. A machine with no
+           and restarts the watch when it did, then rescans
+           (`WatchPathTracker`). A failed restart keeps the old watch, retries on
+           the next check and logs each distinct error once. A machine with no
            `~/.claude-swap-backup` at all learns of its first account within
            that interval.
          - The charts stay machine-wide, with no split by account.
          - **Accepted limitation.** Removing an account in cswap deletes its
            session directory, so that account's history leaves the charts too.
-           The app keeps no copy of the logs. This comes from reading cswap's
+           The app keeps no copy of the logs, and its parsed-result cache drops
+           entries for files that no longer exist. This comes from reading cswap's
            code, not from observing it.
        - **`cswap list` can renew an expired token.** Unlike `cswap status`,
          which only reads the active account, `list` fetches every account
@@ -534,9 +539,10 @@ Two independent tiers, deliberately decoupled:
      - An unknown `bar` value **drops the notice**: "+50% weekly limits" is
        only true of one of the two bars. `variant` is stored for fidelity and
        does not drive styling.
-3. Refresh via `FSEventStream` (CoreServices) watching the config dir tree,
-   not polling. The kernel wakes the app only on write. Debounce bursts and
-   reparse only changed files, not a full rescan.
+3. Refresh via `FSEventStream` (CoreServices) watching the config dir tree
+   (plus the `cswap run` session-log directory when present), not polling.
+   The kernel wakes the app only on write. Debounce bursts and reparse only
+   changed files, not a full rescan.
 4. **Retention window.** `SessionCorpusIndex` keeps individual `UsageEvent`s
    only for the last `defaultRetention` (8 days = `localHistoryDays`);
    older events fold into per-day `DailyUsageCell` totals. Any new per-event

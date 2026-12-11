@@ -44,8 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var watcher: ConfigDirectoryWatcher?
     /// The scanner's batch handler, kept so the watcher can be started again.
     private var watchHandler: LocalHistoryScanner<(LocalLogUsageStore, LocalStatsLoad)>.BatchHandler?
-    /// What ``watcher`` watches.
-    private var currentWatchedPaths: [String] = []
+    /// Moves ``watcher`` when the paths to watch change.
+    private var watchPaths: WatchPathTracker?
     private var watchCheck: Timer?
     /// Launch order and rebuild loop for the local history. `nil` on sample
     /// data. Created in `applicationDidFinishLaunching`, once the model exists.
@@ -159,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 queue: rebuildQueue,
                 startWatching: { [weak self] handler in
                     self?.watchHandler = handler
-                    try self?.startWatcher()
+                    try self?.watchPaths?.startWatching()
                 },
                 rebuild: { @Sendable changes in
                     let fresh = confinedIndex.rebuild(changed: changes)
@@ -176,11 +176,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
             self.scanner = scanner
+            watchPaths = WatchPathTracker(
+                paths: Self.watchedPaths,
+                start: { [weak self] paths in try self?.startWatcher(on: paths) ?? false },
+                onMoved: { [weak scanner] in scanner?.rescan() }
+            )
             model.sessionSourcesChanged = { [weak scanner] in scanner?.rescan() }
             scanner.launch()
             watchCheck = Timer.scheduledTimer(withTimeInterval: Self.watchCheckInterval, repeats: true) {
                 [weak self] _ in
-                self?.rewatchIfPathsMoved()
+                self?.watchPaths?.checkForMove()
             }
         }
     }
@@ -203,10 +208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return paths
     }
 
-    /// Starts a watcher on ``watchedPaths()`` and retires the previous one.
-    private func startWatcher() throws {
-        guard let handler = watchHandler else { return }
-        let paths = Self.watchedPaths()
+    /// Starts a watcher on `paths` and retires the previous one once the new
+    /// one runs. `false` before the scanner handed over its change handler.
+    private func startWatcher(on paths: [String]) throws -> Bool {
+        guard let handler = watchHandler else { return false }
         let watcher = ConfigDirectoryWatcher(
             configuration: .init(paths: paths, requiresExistingPaths: false),
             onChange: handler
@@ -214,18 +219,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try watcher.start()
         self.watcher?.stop()
         self.watcher = watcher
-        currentWatchedPaths = paths
-    }
-
-    /// Moves the watch when ``watchedPaths()`` changed, then scans everything,
-    /// since the old watch missed whatever the new one's start does not replay.
-    private func rewatchIfPathsMoved() {
-        guard Self.watchedPaths() != currentWatchedPaths else { return }
-        do {
-            try startWatcher()
-            scanner?.rescan()
-        } catch {
-            print("[ClaudeStats] Failed to restart config-directory watcher: \(error)")
-        }
+        return true
     }
 }

@@ -5,9 +5,10 @@ import XCTest
 /// Real-FSEvents coverage for ``ConfigDirectoryWatcher``, plus the pure bits
 /// (flag mapping, config-directory resolution) that need no file system.
 ///
-/// Deliberately only **two** tests touch real FSEvents, with tight timeouts:
-/// the OS delivery path is worth proving once, but every extra case costs
-/// wall-clock time and adds a flake surface. The debounce/coalesce logic itself
+/// Deliberately few tests touch real FSEvents, each with tight timeouts: a
+/// write inside the watched tree, a file under a directory created after the
+/// start, and teardown. Each proves an OS delivery behaviour no fake can, and
+/// any further case costs wall-clock time and adds a flake surface. The debounce/coalesce logic itself
 /// is covered deterministically in `ChangeCoalescerTests`.
 ///
 /// FSEvents needs no special entitlement for a directory the process already
