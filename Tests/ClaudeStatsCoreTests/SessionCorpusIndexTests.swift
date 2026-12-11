@@ -368,9 +368,9 @@ final class SessionCorpusIndexTests: XCTestCase {
     }
 
     func testRetentionCoversEveryPerEventQueryWindow() {
-        // Folded events only survive in daily cells; every per-event
-        // query (rolling windows, plan-tier heuristic) must fit inside the
-        // retention window or it silently under-reports.
+        // Folded events only survive in daily cells; every per-event query
+        // (the rolling windows, anything within `localHistoryDays`) must fit
+        // inside the retention window or it silently under-reports.
         let longestWindow = TimeWindow.allCases.map(\.duration).max()!
         XCTAssertGreaterThanOrEqual(SessionCorpusIndex.defaultRetention, longestWindow)
         XCTAssertGreaterThanOrEqual(

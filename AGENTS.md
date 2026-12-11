@@ -534,26 +534,30 @@ Two independent tiers, deliberately decoupled:
      On a 28k-file corpus this takes the launch parse from about 60 s to about
      7 s. Raising `chartWindowDays` widens the cutoff with it.
    - **Parsed files are cached on disk.** `SessionCorpusCache` writes one
-     binary property list, `~/Library/Caches/<bundle id>/session-index.plist`,
-     holding what the index keeps per file: path, size and modification date,
+     binary property list, `~/Library/Caches/<bundle id>/session-index.plist`
+     (`de.bitgrip.claude-stats.dev` for a `swift run` binary, which has no
+     bundle id, so it never discards the installed app's cache), holding what the index keeps per file: path, size and modification date,
      the retained events, the folded daily cells, a few skipped-line locations,
      and the reply keys. Never message text. The first full scan starts from
      it, so a file with the same path, size and modification date as its entry
-     is not read again. The cache is disposable and any problem makes it
+     is not read again. A file that could not be read is cached empty under
+     a size no stat returns, so the next full scan reads it again. The cache is disposable and any problem makes it
      unused: it is missing, truncated, undecodable, written by another app
-     version (`BuildEnvironment.cacheVersion`, which for a dev binary is the
-     executable's modification date), written in another time zone (folded
+     version (`BuildEnvironment.cacheVersion`, the marketing version plus the
+     executable's modification date, so a rebuild with the same version
+     counts as another), written in another time zone (folded
      days are local days), or of another `SessionCorpusCache.formatVersion`. The
      index then parses every file again, which is always correct, and shows no
      error. **Bump `formatVersion` whenever the stored shape or the parser's
      reading of a line changes.** Entries for deleted files and files that left
      the window are dropped.
-   - **Cache writes are off the main thread and rare.** The index writes after
-     the first full scan and then at most once per `cacheWriteInterval` (5
-     minutes) when something changed, and never on every watcher batch. The
-     write runs on a queue of its own, to a temporary file that is moved over
-     the old one. A failed write is logged and not retried before the next
-     interval, and the app keeps working without a cache.
+   - **Cache writes are off the main thread and rare.** The index writes only
+     when a file was reparsed or dropped, or no usable cache was loaded: at once
+     after the first full scan, then at most once per `cacheWriteInterval` (5
+     minutes), checked on each rebuild. The write runs on a queue of its own, to
+     a temporary file that is moved over the old one. A failed write is logged,
+     the app keeps working without a cache, and the next write happens only
+     after a later change and once the interval has passed.
    - **One reply counts once, across the whole corpus.** Claude Code can write
      one assistant reply as several JSONL lines (one per content block), each
      repeating the same `message.usage`, and a resumed or forked session copies
@@ -580,8 +584,8 @@ Two independent tiers, deliberately decoupled:
        parse. `ReplyDeduplicationTests` checks that against random sequences,
        so a change to the index must keep it green.
      - The registry costs about 16 bytes per reply in the file's own list plus
-       a dictionary slot of about 24 bytes, for every reply in the corpus,
-       folded or not.
+       a dictionary slot of about 24 bytes, for every reply in the files the
+       index reads (those inside the chart window), folded or not.
      - Anything that persists parsed results between launches must version
        them so results parsed before this rule are not reused: they hold every
        line as its own event. The cache does (`SessionCorpusCache.formatVersion`).

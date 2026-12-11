@@ -32,6 +32,9 @@ final class LocalHistoryScannerTests: XCTestCase {
         LocalHistoryScanner<Int>(
             queue: queue,
             startWatching: { handler in
+                // Run anything already queued first, so a scan queued too
+                // early is logged before "watch".
+                queue.sync {}
                 log.record("watch")
                 log.handler = handler
                 if watcherFails { throw WatcherFailure() }
@@ -59,9 +62,13 @@ final class LocalHistoryScannerTests: XCTestCase {
         FileChangeBatch(changes: [FileChange(path: path, flags: .modified)])
     }
 
+    // breaks-if: init() starts the watcher or queues a scan instead of leaving both to launch().
     func testConstructingTheScannerStartsNothing() {
         let log = Log()
-        _ = makeScanner(log: log)
+        let queue = DispatchQueue(label: "test.construct")
+        _ = makeScanner(log: log, queue: queue)
+        // Flush the scanner's serial queue: a scan queued by init() would have run before this.
+        queue.sync {}
 
         XCTAssertEqual(log.events, [], "nothing may be watched or read before launch()")
     }
@@ -74,7 +81,7 @@ final class LocalHistoryScannerTests: XCTestCase {
         wait(for: [published], timeout: 5)
 
         XCTAssertEqual(log.events, ["watch", "rebuild"])
-        XCTAssertTrue(log.rebuildBatches[0]?.requiresFullRescan == true, "the first scan covers the whole corpus")
+        XCTAssertEqual(log.rebuildBatches.first??.requiresFullRescan, true, "the first scan covers the whole corpus")
     }
 
     // breaks-if: launch() queues the first scan only when startWatching succeeded, so a watcher that cannot start leaves the history empty.
@@ -97,6 +104,27 @@ final class LocalHistoryScannerTests: XCTestCase {
         wait(for: [published], timeout: 5)
 
         XCTAssertEqual(values.values, [1])
+    }
+
+    // breaks-if: handle() calls publish directly instead of handing it to deliver, so the model is updated from the rebuild queue.
+    func testNothingIsPublishedUntilDeliverRunsTheBlock() {
+        let delivered = expectation(description: "deliver called")
+        var block: (() -> Void)?
+        var published: [Int] = []
+        let scanner = LocalHistoryScanner<Int>(
+            queue: DispatchQueue(label: "test.deliver"),
+            startWatching: { _ in },
+            rebuild: { _ in 7 },
+            deliver: { block = $0; delivered.fulfill() },
+            publish: { published.append($0) }
+        )
+
+        scanner.launch()
+        wait(for: [delivered], timeout: 5)
+        XCTAssertEqual(published, [])
+
+        block?()
+        XCTAssertEqual(published, [7])
     }
 
     func testWatcherBatchAfterLaunchTriggersAFollowUpRebuild() {
@@ -124,7 +152,7 @@ final class LocalHistoryScannerTests: XCTestCase {
         wait(for: [published], timeout: 5)
 
         XCTAssertEqual(log.events.filter { $0 == "rebuild" }.count, 2)
-        XCTAssertEqual(log.rebuildBatches[1]?.paths, ["/p/new.jsonl"])
+        XCTAssertEqual(log.rebuildBatches.dropFirst().first??.paths, ["/p/new.jsonl"])
     }
 
     // breaks-if: handle() drops the jsonl-extension filter, so todos/history noise under the watched tree triggers a rebuild.
@@ -152,11 +180,26 @@ final class LocalHistoryScannerTests: XCTestCase {
         XCTAssertEqual(log.events, ["rebuild"])
     }
 
+    // breaks-if: handle() drops the containsRemovedOrRenamedDirectory condition, so a removed or renamed project directory leaves stale history.
+    func testRemovedOrRenamedDirectoryBatchRebuilds() {
+        for flag: FileChange.Flags in [.removed, .renamed] {
+            let log = Log()
+            let queue = DispatchQueue(label: "test.directory")
+            let scanner = makeScanner(log: log, queue: queue)
+
+            scanner.handle(FileChangeBatch(changes: [FileChange(path: "/p/project", flags: [.isDirectory, flag])]))
+            queue.sync {}
+
+            XCTAssertEqual(log.events, ["rebuild"])
+        }
+    }
+
     // breaks-if: handle() lets a batch through while a rebuild is queued without merging, so a burst queues one rebuild per batch.
     func testBurstWhileQueuedMergesIntoOneFollowUp() {
         let log = Log()
         let gate = DispatchSemaphore(value: 0)
         let queue = DispatchQueue(label: "test.burst")
+        let started = DispatchSemaphore(value: 0)
         let done = expectation(description: "both rebuilds done")
         done.expectedFulfillmentCount = 2
         let scanner = LocalHistoryScanner<Int>(
@@ -164,7 +207,10 @@ final class LocalHistoryScannerTests: XCTestCase {
             startWatching: { _ in },
             rebuild: { batch in
                 log.record("rebuild", batch: batch)
-                if log.events.count == 1 { gate.wait() }
+                if log.events.count == 1 {
+                    started.signal()
+                    gate.wait()
+                }
                 return 0
             },
             deliver: { $0() },
@@ -173,13 +219,16 @@ final class LocalHistoryScannerTests: XCTestCase {
 
         scanner.handle(jsonlBatch("/p/a.jsonl"))
         // Wait until the first rebuild is running and has drained its batch.
-        while log.events.isEmpty { usleep(1000) }
+        guard started.wait(timeout: .now() + 5) == .success else {
+            return XCTFail("first rebuild never started")
+        }
         scanner.handle(jsonlBatch("/p/b.jsonl"))
         scanner.handle(jsonlBatch("/p/c.jsonl"))
         gate.signal()
         wait(for: [done], timeout: 5)
+        queue.sync {}   // let any surplus rebuild run before counting
 
         XCTAssertEqual(log.events.count, 2)
-        XCTAssertEqual(log.rebuildBatches[1]?.paths, ["/p/b.jsonl", "/p/c.jsonl"])
+        XCTAssertEqual(log.rebuildBatches.dropFirst().first??.paths, ["/p/b.jsonl", "/p/c.jsonl"])
     }
 }

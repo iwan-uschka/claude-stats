@@ -16,17 +16,27 @@ enum BuildEnvironment {
     /// description) so the wording doesn't drift between call sites.
     static let devBuildSuffix = " (dev)"
 
-    /// The version a parsed-session cache is tied to. A packaged build uses its
-    /// marketing version and build number. A dev binary has no stable version,
-    /// so it uses the executable's modification date, which a rebuild moves.
+    /// The version a parsed-session cache is tied to: the marketing version
+    /// (`dev` without one) plus the executable's modification date. The date
+    /// stays the same across launches of one build and moves on a rebuild, so
+    /// a locally packaged `.app` built from unreleased code with the last
+    /// release's version does not reuse that release's cache. Without a
+    /// readable date the value is new on every call, so no cache is reused.
     static var cacheVersion: String {
-        let info = Bundle.main.infoDictionary
-        if !isDevelopmentBuild,
-           let version = info?["CFBundleShortVersionString"] as? String {
-            return "\(version) (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        cacheVersion(info: Bundle.main.infoDictionary, executableURL: Bundle.main.executableURL)
+    }
+
+    /// ``cacheVersion`` from its inputs, so a test can pass a bundle's
+    /// `Info.plist` and executable that the test process doesn't have.
+    static func cacheVersion(info: [String: Any]?, executableURL: URL?) -> String {
+        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        // Not `URL.resourceValues`: a URL caches what it read, so a second
+        // call could report the date from before a rebuild.
+        let modified = executableURL.flatMap {
+            (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date
         }
-        let modified = Bundle.main.executableURL
-            .flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        return "dev-\(modified?.timeIntervalSince1970 ?? 0)"
+        // Unknown build: a one-off value, so no earlier cache is accepted.
+        guard let modified else { return "\(version)-unknown-\(UUID().uuidString)" }
+        return "\(version)-\(modified.timeIntervalSince1970)"
     }
 }

@@ -647,13 +647,14 @@ final class LocalLogUsageStoreTests: XCTestCase {
             modelID: "claude-sonnet-5",
             usage: TokenUsage(inputTokens: 10, outputTokens: 5)
         )])
-        // The per-day half of the folded history has to ride along, or an
+        // The folded daily cells have to ride along, or an
         // incrementally-refreshed store draws a chart that starts at the
         // newest event instead of at the oldest day anything happened.
         XCTAssertEqual(grown.historicalDailyCells, dailyCells)
         XCTAssertEqual(try grown.dailyUsage(days: 30).days.first, foldedDay)
     }
 
+    // breaks-if: `windowStart(days:endingAt:calendar:)` steps back `days` instead of `days - 1`, or `chartWindowDays` changes
     func testTheChartWindowIsThirtyDaysAndSharedWithTheDailyQuery() throws {
         // The index's file cutoff and the app's chart both read this value.
         XCTAssertEqual(LocalLogUsageStore.chartWindowDays, 30)

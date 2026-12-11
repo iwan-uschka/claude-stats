@@ -106,8 +106,9 @@ public struct ReplyKey: Sendable, Hashable, Comparable, Codable {
 
     public static func < (lhs: ReplyKey, rhs: ReplyKey) -> Bool { lhs.hash < rhs.hash }
 
-    /// Stored as the signed integer with the same bits: a property list has no
-    /// unsigned 64-bit integer, and half of all hashes do not fit a signed one.
+    /// Stored as the signed integer with the same bits, to keep the cache
+    /// small. A binary property list does round-trip a `UInt64`, but writes it
+    /// as a 16-byte integer, against 8 bytes for an `Int64`.
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         self.hash = UInt64(bitPattern: try container.decode(Int64.self))

@@ -34,10 +34,12 @@ public enum ModelFamily: String, Sendable, Hashable, Codable, CaseIterable {
     /// gap is not small: Foundation shadows the stdlib's `contains` with a
     /// locale-aware `range(of:options:)`, measured at ~1.2 µs per call against
     /// ~35 ns for the byte scan, with a string allocated per call for the
-    /// `lowercased()` on top. Every event pays one of these on every rebuild —
-    /// through ``UsageEvent/estimatedCostUSD`` and the two folds in
-    /// `LocalLogUsageStore` — and those folds run on the main thread, so the
-    /// cost showed up as a stalled popover rather than as background work.
+    /// `lowercased()` on top. `LocalLogUsageStore.dailyUsage(days:)` pays one
+    /// of these per retained event, through ``UsageEvent/estimatedCostUSD``,
+    /// and one more per daily cell. Events already folded into daily cells
+    /// carry their cost and are not priced again. The query normally runs on
+    /// the rebuild queue, but a day rollover runs it on the main actor, where
+    /// a slow match shows up as a stalled popover.
     ///
     /// Folding ASCII case is all the locale-aware search was buying for an ID
     /// that can occur: the raw values above are ASCII, and so is everything
@@ -95,15 +97,14 @@ public struct ModelUsage: Sendable, Hashable, Codable, Identifiable {
     public let modelID: String
     /// Family the ID maps to, or `nil` for unrecognised IDs.
     public let family: ModelFamily?
-    /// Summed token counts attributed to this model, kept split so the popover
-    /// can explain how much of the total is replayed cache reads.
+    /// Summed token counts attributed to this model, split by token kind.
     public let usage: TokenUsage
     /// Cost in USD, computed locally from per-model pricing.
     public let estimatedCostUSD: Double
 
     public var id: String { modelID }
 
-    /// Total tokens attributed to this model — the row's headline number.
+    /// Total tokens attributed to this model.
     public var tokens: Int { usage.totalTokens }
 
     public init(
@@ -118,7 +119,7 @@ public struct ModelUsage: Sendable, Hashable, Codable, Identifiable {
         self.estimatedCostUSD = estimatedCostUSD
     }
 
-    /// Label for the row: the family name when known, otherwise the raw ID.
+    /// The family name when known, otherwise the raw ID.
     public var displayName: String {
         family?.displayName ?? modelID
     }

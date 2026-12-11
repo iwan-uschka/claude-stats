@@ -14,7 +14,10 @@ public struct LocalLogUsageStore: UsageStoring {
     /// Every token-bearing event known to this store, sorted oldest-first.
     ///
     /// When the store is built by ``SessionCorpusIndex`` this only spans the
-    /// retention window; older history lives in ``historicalDailyCells``.
+    /// retention window; older events are folded into ``historicalDailyCells``.
+    /// The index does not read files last modified before its chart window
+    /// (its `windowDays`, ``chartWindowDays`` by default), so the cells are
+    /// complete only for that many days.
     public let events: [UsageEvent]
 
     /// Daily token/cost cells for events older than the retention window, the
@@ -173,6 +176,11 @@ public struct LocalLogUsageStore: UsageStoring {
     /// retention window come from ``events``, everything older from the
     /// ``historicalDailyCells`` the fold left behind. A full-parse store has an
     /// empty second half and reads entirely from the first.
+    ///
+    /// On a store built by ``SessionCorpusIndex``, `days` beyond the index's
+    /// chart window (its `windowDays`) gives incomplete history: the index
+    /// skips files last modified before that window, so their older usage is
+    /// in neither half.
     ///
     /// Days are walked with ``calendar`` rather than by adding 86 400 seconds,
     /// so the day after a DST transition is still one day long.

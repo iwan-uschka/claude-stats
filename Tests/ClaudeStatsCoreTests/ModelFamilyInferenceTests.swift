@@ -3,8 +3,9 @@ import XCTest
 
 /// What ``ModelFamily/inferred(fromModelID:)`` decides, and what it costs.
 ///
-/// Both halves matter here. The function is on the rebuild's hot path — one
-/// call per event, on the main thread — so it is written as a UTF-8 scan rather
+/// Both halves matter here. The function is on the daily-history query's hot
+/// path, one call per retained event and one per daily cell, and a day rollover
+/// runs that query on the main actor. So it is written as a UTF-8 scan rather
 /// than the obvious `lowercased().contains(_:)`; the tests below pin that the
 /// rewrite decides exactly what the obvious version did, and that it is still
 /// the cheaper of the two.
@@ -98,9 +99,10 @@ final class ModelFamilyInferenceTests: XCTestCase {
 
     // MARK: - What it costs
 
-    /// `inferred(fromModelID:)` is called once per event per rebuild, from
-    /// ``UsageEvent/estimatedCostUSD`` and from both folds in
-    /// `LocalLogUsageStore` — on the main thread, so its cost is popover stall.
+    /// `inferred(fromModelID:)` is called once per retained event, from
+    /// ``UsageEvent/estimatedCostUSD``, and once per daily cell, both in
+    /// `LocalLogUsageStore.dailyUsage(days:)`. A day rollover runs that query
+    /// on the main actor, so there its cost is popover stall.
     ///
     /// The guard is differential rather than a nanosecond budget: the
     /// regression it catches is a constant factor, and timing both

@@ -351,8 +351,9 @@ public struct MockUsageStore: UsageStoring {
     ]
 
     /// Deterministic daily history for previews and for the no-logs sample
-    /// mode: a weekly rhythm with quiet weekends, split across sources and
-    /// models in the same proportions as ``sampleBreakdowns``.
+    /// mode: a weekly rhythm with quiet weekends, split across sources in
+    /// roughly the same proportions as ``sampleBreakdowns``, and across model
+    /// families by a fixed share table.
     ///
     /// No RNG and no dependence on the real date beyond the day boundaries, so
     /// a SwiftUI preview redrawn twice draws the same chart twice. The source

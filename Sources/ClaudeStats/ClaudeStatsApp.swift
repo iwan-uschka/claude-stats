@@ -28,9 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Best-effort reader for Claude Code's own promo notices — see
     /// `PromoNoticeProviding`. Never fails, so there is nothing to fall back to.
     private let promoNoticeProvider: any PromoNoticeProviding
-    /// Only read once, at launch, to seed `AppModel`; `rebuildUsageStore`
-    /// hands later generations straight to `model.updateUsageStore` instead
-    /// of keeping a second copy here. Empty when a readable `~/.claude`
+    /// Only read once, at launch, to seed `AppModel`; the scanner's `publish`
+    /// closure hands later generations straight to `model.updateUsageStore`
+    /// instead of keeping a second copy here. Empty when a readable `~/.claude`
     /// exists, since nothing has been parsed at that point: the first scan
     /// replaces it. Cleared once `AppModel` owns the store.
     private var usageStore: (any UsageStoring)?
@@ -101,9 +101,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Where the parsed session files are kept between launches, or `nil`
     /// when this Mac has no caches folder, in which case every launch parses.
-    private static func sessionCache(timeZone: TimeZone) -> SessionCorpusCache? {
+    static func sessionCache(
+        timeZone: TimeZone,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> SessionCorpusCache? {
         SessionCorpusCache.defaultURL(
-            bundleIdentifier: Bundle.main.bundleIdentifier ?? "de.bitgrip.claude-stats"
+            // Only a bundle-less dev binary has no identifier. Keep its cache apart
+            // from the installed app's.
+            bundleIdentifier: bundleIdentifier ?? "de.bitgrip.claude-stats.dev"
         ).map {
             SessionCorpusCache(url: $0, appVersion: BuildEnvironment.cacheVersion, timeZone: timeZone)
         }
@@ -135,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let watchedPath = ClaudeConfigDirectory.candidate()
                 .appendingPathComponent("projects", isDirectory: true)
                 .path
+            // The index is confined to `rebuildQueue`, where `rebuild` runs.
+            nonisolated(unsafe) let confinedIndex = index
             let scanner = LocalHistoryScanner<(LocalLogUsageStore, LocalStatsLoad)>(
                 queue: rebuildQueue,
                 startWatching: { [weak self] handler in
@@ -145,8 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.watcher = watcher
                     try watcher.start()
                 },
-                rebuild: { changes in
-                    let fresh = index.rebuild(changed: changes)
+                rebuild: { @Sendable changes in
+                    let fresh = confinedIndex.rebuild(changed: changes)
                     // Read here, beside the store it describes, so the main
                     // actor only assigns the result.
                     return (fresh, LocalStatsLoad.load(from: fresh))

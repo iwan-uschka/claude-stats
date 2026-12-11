@@ -506,8 +506,8 @@ final class AppModelTests: XCTestCase {
 
     /// Both popover blocks read `dailyHistory` directly — it is the only local
     /// reading either of them has — so a reload has to fill it. An empty one is
-    /// the sections' "no local usage yet" state, not a "still loading" one, and
-    /// the two must not be confused.
+    /// the sections' "no local usage yet" state unless `isLoadingLocalHistory`
+    /// is set, and the two must not be confused.
     func testReloadFillsInTheDailyHistoryTheChartDraws() {
         let model = makeModel(quota: ScriptedQuotaProvider(), store: MockUsageStore())
         XCTAssertTrue(model.dailyHistory.isEmpty)
@@ -781,19 +781,31 @@ final class AppModelTests: XCTestCase {
     }
 
     /// An empty first scan ends the loading state with an empty history, which
-    /// is the "No local usage yet" state, not the loading one.
-    // breaks-if: updateUsageStore stops clearing isLoadingLocalHistory
+    /// is the "No local usage yet" state, not the loading one. The store holds
+    /// data, so an empty history and no read prove the handed-over load was
+    /// used rather than read again.
+    // breaks-if: updateUsageStore stops clearing isLoadingLocalHistory, or reads the store instead of applying the handed-over load
     func testTheFirstScanEndsTheLoadingStateEvenWhenItFoundNothing() {
-        let model = makeLoadingModel()
+        let clock = TestClock(Self.midday)
+        let model = AppModel(
+            quotaProvider: ScriptedQuotaProvider(),
+            usageStore: LocalLogUsageStore(events: []),
+            promoNoticeProvider: MockPromoNoticeProvider(notices: []),
+            loadingLocalHistory: true,
+            calendar: Self.utc,
+            now: { clock.now }
+        )
+        let store = CountingUsageStore(backing: MockUsageStore(calendar: Self.utc, now: { clock.now }))
 
         model.updateUsageStore(
-            LocalLogUsageStore(events: []),
-            localStats: LocalStatsLoad(day: Date(), outcome: .history(.empty))
+            store,
+            localStats: LocalStatsLoad(day: Self.utc.startOfDay(for: clock.now), outcome: .history(.empty))
         )
 
         XCTAssertFalse(model.isLoadingLocalHistory)
         XCTAssertTrue(model.dailyHistory.isEmpty)
         XCTAssertNil(model.localStatsError)
+        XCTAssertEqual(store.dailyUsageCallCount, 0, "the handed-over load was read again")
     }
 
     func testTheFirstScanPublishesItsHistoryAndLaterReloadsReadItNoMore() {
@@ -829,9 +841,24 @@ final class AppModelTests: XCTestCase {
         XCTAssertNotNil(model.localStatsError)
     }
 
-    /// The sample-data fallback never loads: it has a store from the start.
-    // breaks-if: the model defaults to loading, or the sample-data path sets it
-    func testSampleDataIsNeverInTheLoadingState() {
+    /// The app hands a failed first scan over as a precomputed load; that also
+    /// ends the loading state and shows the error.
+    // breaks-if: updateUsageStore keeps isLoadingLocalHistory set for a failed precomputed load
+    func testAFailedPrecomputedFirstLoadEndsTheLoadingState() {
+        let model = makeLoadingModel()
+        let store = FailingUsageStore()
+
+        model.updateUsageStore(store, localStats: LocalStatsLoad.load(from: store))
+
+        XCTAssertFalse(model.isLoadingLocalHistory)
+        XCTAssertEqual(model.localStatsError, "boom")
+    }
+
+    /// A model built without `loadingLocalHistory`, such as the sample-data
+    /// preview, is not loading. The launch decision in `ClaudeStatsApp` is not
+    /// exercised here.
+    // breaks-if: the model defaults to loading
+    func testAModelIsNotLoadingUnlessAskedTo() {
         let model = AppModel.preview(usingSampleData: true)
 
         XCTAssertFalse(model.isLoadingLocalHistory)

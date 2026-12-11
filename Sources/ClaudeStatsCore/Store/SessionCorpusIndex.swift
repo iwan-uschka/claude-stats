@@ -34,8 +34,9 @@ import os
 /// - **Keep the parsed files on disk.** With a ``SessionCorpusCache``, the first
 ///   full scan starts from the cached entries, so only files that are new or
 ///   whose path, size or modification date moved are read. The index writes
-///   the cache after that scan and then at most once per
-///   ``cacheWriteInterval`` when something changed, on a queue of its own.
+///   the cache only when a file was reparsed or dropped, or no usable cache
+///   was loaded: at once after the first scan, then at most once per
+///   ``cacheWriteInterval``, on a queue of its own.
 ///
 /// - **Count each reply once, across files.** Claude Code can write one reply
 ///   as several lines and a resumed session copies lines into a new file, so
@@ -133,7 +134,8 @@ public final class SessionCorpusIndex {
     )
 
     /// Minimum time between two cache writes while the index keeps changing.
-    /// The first scan writes at once, without waiting for this.
+    /// A first scan that has something to write does so at once, without
+    /// waiting for this.
     public static let defaultCacheWriteInterval: TimeInterval = 300
 
     private static let logger = Logger(subsystem: "de.bitgrip.claude-stats", category: "SessionCorpusCache")
@@ -309,8 +311,9 @@ public final class SessionCorpusIndex {
     }
 
     /// Hands the current files to the cache writer when they changed and the
-    /// last write is at least ``cacheWriteInterval`` old. A failed write is
-    /// not retried before the next interval.
+    /// last write is at least ``cacheWriteInterval`` old. A failed write is not
+    /// retried on its own. The next write happens after a later change, once
+    /// the interval has passed.
     private func writeCacheIfDue(now: Date) {
         guard let cache, cacheIsStale else { return }
         if let lastCacheWrite {
@@ -471,7 +474,8 @@ public final class SessionCorpusIndex {
 
     /// Reparse `url` from scratch and cache the result under `path`, discarding
     /// whatever was there — so a fold that already happened for this file is
-    /// rebuilt rather than added to.
+    /// rebuilt rather than added to. A file that could not be read is cached
+    /// empty, under a size that never matches, so it is read again later.
     private func reparse(
         _ url: URL,
         path: String,
@@ -510,7 +514,9 @@ public final class SessionCorpusIndex {
         }
         var entry = CachedFile(
             modificationDate: modificationDate,
-            fileSize: fileSize,
+            // A file that could not be read gets a size no stat returns, so
+            // the next full scan, this launch or a later one, reads it again.
+            fileSize: result.readFailed ? -1 : fileSize,
             recentEvents: counted,
             dailyCells: [:],
             skippedCount: result.skippedLines.count,

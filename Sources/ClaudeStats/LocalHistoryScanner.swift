@@ -20,7 +20,7 @@ final class LocalHistoryScanner<Output>: @unchecked Sendable {
     private let queue: DispatchQueue
     private let coalescer: RebuildCoalescer
     private let startWatching: (@escaping BatchHandler) throws -> Void
-    private let rebuild: (FileChangeBatch?) -> Output
+    private let rebuild: @Sendable (FileChangeBatch?) -> Output
     private let deliver: (@escaping () -> Void) -> Void
     private let publish: (Output) -> Void
 
@@ -34,7 +34,7 @@ final class LocalHistoryScanner<Output>: @unchecked Sendable {
         queue: DispatchQueue,
         coalescer: RebuildCoalescer = RebuildCoalescer(),
         startWatching: @escaping (@escaping BatchHandler) throws -> Void,
-        rebuild: @escaping (FileChangeBatch?) -> Output,
+        rebuild: @escaping @Sendable (FileChangeBatch?) -> Output,
         deliver: @escaping (@escaping () -> Void) -> Void,
         publish: @escaping (Output) -> Void
     ) {

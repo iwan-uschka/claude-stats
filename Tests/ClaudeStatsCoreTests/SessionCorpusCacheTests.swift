@@ -24,9 +24,12 @@ final class SessionCorpusCacheTests: XCTestCase {
 
     private final class ParseCounter: @unchecked Sendable {
         private(set) var parsedPaths: [String] = []
-        func reset() { parsedPaths = [] }
+        /// File names this counter reports as unreadable, as the parser does
+        /// when `Data(contentsOf:)` fails.
+        var unreadable: Set<String> = []
         func parse(_ url: URL) -> SessionLogParser.ParseResult {
             parsedPaths.append(url.lastPathComponent)
+            if unreadable.contains(url.lastPathComponent) { return SessionLogParser.ParseResult(readFailed: true) }
             return SessionLogParser().parse(fileAt: url)
         }
     }
@@ -107,7 +110,7 @@ final class SessionCorpusCacheTests: XCTestCase {
             calendar: calendar,
             cache: cache,
             cacheWriteInterval: cacheWriteInterval,
-            cacheWriteFailed: failures.map { failures in { failures.record($0) } },
+            cacheWriteFailed: failures.map { failures -> @Sendable (Error) -> Void in { failures.record($0) } },
             now: { clock.now },
             parseFile: { counter.parse($0) }
         )
@@ -132,10 +135,6 @@ final class SessionCorpusCacheTests: XCTestCase {
         ])
     }
 
-    private func dailyTotal(_ store: LocalLogUsageStore) throws -> Int {
-        try store.dailyUsage(days: 30).total.reduce(0) { $0 + $1.totalTokens }
-    }
-
     /// Start of the oldest charted day, less a day: `2026-06-15T00:00:00Z`.
     /// Written out so the test does not share the index's arithmetic.
     private static let fileCutoff = SessionLogParser.parseTimestamp("2026-06-15T00:00:00.000Z")!
@@ -145,13 +144,17 @@ final class SessionCorpusCacheTests: XCTestCase {
     // breaks-if: SessionCorpusIndex.init starts reading session files or the cache
     func testConstructingTheIndexReadsNoSessionFileAndNoCache() throws {
         try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
+        _ = launch(clock: Clock(Self.referenceNow))   // leaves a valid cache behind
         let counter = ParseCounter()
-        let cache = makeCache()
 
-        _ = makeIndex(clock: Clock(Self.referenceNow), counter: counter, cache: cache)
-
+        let index = makeIndex(clock: Clock(Self.referenceNow), counter: counter, cache: makeCache())
         XCTAssertEqual(counter.parsedPaths, [], "a session file was read before the first scan")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheURL.path))
+
+        // Gone before the first scan: only an index that read it at init could still use it.
+        try FileManager.default.removeItem(at: cacheURL)
+        _ = index.rebuild()
+        index.waitForCacheWrites()
+        XCTAssertEqual(counter.parsedPaths, ["a.jsonl"], "the cache was read at construction")
     }
 
     // MARK: - The chart window
@@ -161,7 +164,7 @@ final class SessionCorpusCacheTests: XCTestCase {
         XCTAssertEqual(index.windowFileCutoff(now: Self.referenceNow), Self.fileCutoff)
     }
 
-    /// Both sides of the boundary, in the full scan and in the scoped one.
+    /// Both sides of the boundary in the full scan. The next test covers the scoped one.
     // breaks-if: the file cutoff comparison in scanFullCorpus is removed or moved by a day
     func testAFileJustBeforeTheCutoffIsNotReadAndOneAtTheCutoffIs() throws {
         try writeSession("before", lines: [assistantLine(hoursAgo: 40 * 24)], modified: Self.fileCutoff.addingTimeInterval(-1))
@@ -195,6 +198,24 @@ final class SessionCorpusCacheTests: XCTestCase {
         XCTAssertEqual(counter.parsedPaths, ["edge.jsonl"])
     }
 
+    /// An indexed file replaced by an older-dated copy (`cp -p`, `rsync -a`).
+    /// Its cached date is still inside the window, so only the scoped scan's
+    /// own cutoff check can drop it.
+    // breaks-if: the scoped scan skips an out-of-window file without dropping its cached entry
+    func testAScopedRebuildDropsAnIndexedFileRedatedBeforeTheWindow() throws {
+        let url = try writeSession("a", lines: [assistantLine(hoursAgo: 1)], modified: Self.referenceNow)
+        let index = makeIndex(clock: Clock(Self.referenceNow))
+        XCTAssertEqual(index.rebuild().events.count, 1)
+
+        try FileManager.default.setAttributes(
+            [.modificationDate: Self.fileCutoff.addingTimeInterval(-1)], ofItemAtPath: url.path
+        )
+        let store = index.rebuild(changed: change("a"))
+
+        XCTAssertTrue(store.events.isEmpty)
+        XCTAssertTrue(store.historicalDailyCells.isEmpty)
+    }
+
     func testAnOldFileThatIsWrittenToLaterIsRead() throws {
         let url = try writeSession(
             "old", lines: [assistantLine(hoursAgo: 40 * 24)],
@@ -215,6 +236,7 @@ final class SessionCorpusCacheTests: XCTestCase {
 
     /// The window result matches a parse of everything, so skipping old files
     /// changes only how long the launch takes.
+    // breaks-if: the full scan reads files older than the window, or skips one whose events the chart draws
     func testDailyUsageMatchesAFullParseWhenOldFilesAreSkipped() throws {
         try writeSession(
             "ancient", lines: [assistantLine(hoursAgo: 90 * 24, inputTokens: 5_000)],
@@ -295,6 +317,21 @@ final class SessionCorpusCacheTests: XCTestCase {
         XCTAssertFalse(first.skippedLines.isEmpty, "the fixture must exercise skipped lines")
     }
 
+    // breaks-if: the cache derives skippedCount from the capped samples
+    func testTheSkippedLineCountAboveTheSampleCapSurvivesTheCache() throws {
+        try writeSession("a", lines: Array(repeating: "{not json", count: 20))
+        let clock = Clock(Self.referenceNow)
+        _ = launch(clock: clock)
+
+        let counter = ParseCounter()
+        let index = makeIndex(clock: clock, counter: counter, cache: makeCache())
+        _ = index.rebuild()
+
+        XCTAssertEqual(counter.parsedPaths, [], "the count must come from the cache, not a new parse")
+        XCTAssertGreaterThan(20, SessionCorpusIndex.skippedSampleLimit)
+        XCTAssertEqual(index.skippedLineCount, 20)
+    }
+
     // breaks-if: a launch that found every file unchanged writes the cache anyway
     func testALaunchOverAnUpToDateCacheWritesNothing() throws {
         try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
@@ -345,6 +382,60 @@ final class SessionCorpusCacheTests: XCTestCase {
 
         XCTAssertEqual(counter.parsedPaths, ["a.jsonl"])
         XCTAssertEqual(store.events.first?.usage.inputTokens, 200)
+    }
+
+    // breaks-if: the cache match in scanFullCorpus ignores the file size
+    func testAFileWithTheSameDateButAnotherSizeIsReadAgain() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 2)], modified: Self.referenceNow)
+        let clock = Clock(Self.referenceNow)
+        _ = launch(clock: clock)
+
+        try writeSession("a", lines: [assistantLine(hoursAgo: 2), assistantLine(hoursAgo: 1)], modified: Self.referenceNow)
+        let counter = ParseCounter()
+        let store = launch(clock: clock, counter: counter)
+
+        XCTAssertEqual(counter.parsedPaths, ["a.jsonl"])
+        XCTAssertEqual(store.events.count, 2)
+    }
+
+    // breaks-if: the cache match in scan(changes:) ignores the file size
+    func testAScopedRebuildReadsAFileWithTheSameDateButAnotherSizeAgain() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 2)], modified: Self.referenceNow)
+        let counter = ParseCounter()
+        let index = makeIndex(clock: Clock(Self.referenceNow), counter: counter)
+        XCTAssertEqual(index.rebuild().events.count, 1)
+
+        try writeSession("a", lines: [assistantLine(hoursAgo: 2), assistantLine(hoursAgo: 1)], modified: Self.referenceNow)
+        let store = index.rebuild(changed: change("a"))
+
+        XCTAssertEqual(counter.parsedPaths, ["a.jsonl", "a.jsonl"])
+        XCTAssertEqual(store.events.count, 2)
+    }
+
+    // breaks-if: reparse caches a file it could not read under its real size
+    func testAFileThatCouldNotBeReadIsReadAgainOnTheNextLaunch() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
+        let clock = Clock(Self.referenceNow)
+        let failing = ParseCounter()
+        failing.unreadable = ["a.jsonl"]
+        XCTAssertTrue(launch(clock: clock, counter: failing).events.isEmpty)
+
+        let counter = ParseCounter()
+        let store = launch(clock: clock, counter: counter)
+
+        XCTAssertEqual(counter.parsedPaths, ["a.jsonl"], "the empty entry from the failed read was trusted")
+        XCTAssertEqual(store.events.count, 1)
+    }
+
+    // breaks-if: parse(fileAt:) stops flagging a failed read, or flags an empty file as one
+    func testTheParserFlagsAFileItCannotReadButNotAnEmptyOne() throws {
+        let missing = SessionLogParser().parse(fileAt: projectDirectory.appendingPathComponent("missing.jsonl"))
+        XCTAssertTrue(missing.readFailed)
+        XCTAssertTrue(missing.events.isEmpty)
+
+        let empty = projectDirectory.appendingPathComponent("empty.jsonl")
+        try Data().write(to: empty)
+        XCTAssertFalse(SessionLogParser().parse(fileAt: empty).readFailed)
     }
 
     // breaks-if: cached entries for files that no longer exist are kept
@@ -400,6 +491,7 @@ final class SessionCorpusCacheTests: XCTestCase {
         // `a` counted m1 and m2. Without it `b`'s copies must be counted.
         try FileManager.default.removeItem(at: a)
         let store = index.rebuild(changed: change("a", .removed))
+        index.waitForCacheWrites()
         XCTAssertEqual(counter.parsedPaths, [])
         XCTAssertEqual(store.events.count, 3)
         XCTAssertEqual(Set(store.events), Set(makeIndex(clock: clock).rebuild().events))
@@ -455,10 +547,12 @@ final class SessionCorpusCacheTests: XCTestCase {
         }, "truncated")
     }
 
+    // breaks-if: load() force-tries the decode instead of treating an empty file as no cache
     func testAnEmptyCacheFileIsDiscarded() throws {
         try expectEveryFileIsReadAgain({ try Data().write(to: cacheURL) }, "empty")
     }
 
+    // breaks-if: load() force-tries the decode instead of treating a type mismatch as no cache
     func testAValidPropertyListOfTheWrongShapeIsDiscarded() throws {
         try expectEveryFileIsReadAgain({
             try PropertyListEncoder().encode(["formatVersion": "x"]).write(to: cacheURL)
@@ -503,6 +597,23 @@ final class SessionCorpusCacheTests: XCTestCase {
         )
     }
 
+    // breaks-if: load() builds its dictionary with uniqueKeysWithValues and traps on a repeated path
+    func testACacheListingAPathTwiceLoadsOneEntry() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 1)], modified: Self.referenceNow)
+        let clock = Clock(Self.referenceNow)
+        _ = launch(clock: clock)
+        var contents = try PropertyListDecoder().decode(SessionCorpusCache.Contents.self, from: Data(contentsOf: cacheURL))
+        XCTAssertEqual(contents.files.count, 1, "the fixture must cache exactly one file")
+        contents.files.append(try XCTUnwrap(contents.files.first))
+        try PropertyListEncoder().encode(contents).write(to: cacheURL)
+
+        XCTAssertEqual(try XCTUnwrap(makeCache().load()).count, 1)
+        let counter = ParseCounter()
+        _ = launch(clock: clock, counter: counter)
+        XCTAssertEqual(counter.parsedPaths, [], "the cache with a repeated path was not used")
+    }
+
+    // breaks-if: load() treats a missing cache file as an error instead of no cache
     func testAMissingCacheIsNotAnError() throws {
         try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
         XCTAssertNil(makeCache().load())
@@ -598,6 +709,60 @@ final class SessionCorpusCacheTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cacheURL.path))
     }
 
+    // breaks-if: the `elapsed >= 0` condition in writeCacheIfDue is removed
+    func testAClockThatMovedBackwardsDoesNotBlockTheCacheWrite() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
+        let clock = Clock(Self.referenceNow)
+        let index = makeIndex(clock: clock, cache: makeCache(), cacheWriteInterval: 300)
+        _ = index.rebuild()
+        index.waitForCacheWrites()
+        try FileManager.default.removeItem(at: cacheURL)
+
+        try writeSession("b", lines: [assistantLine(hoursAgo: 1)])
+        clock.now = Self.referenceNow.addingTimeInterval(-3600)
+        _ = index.rebuild(changed: change("b", .created))
+        index.waitForCacheWrites()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheURL.path), "the write waited for the clock to catch up")
+    }
+
+    // breaks-if: the interval check in writeCacheIfDue uses `<=` instead of `<`
+    func testTheCacheIsWrittenWhenExactlyOneIntervalHasPassed() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
+        let clock = Clock(Self.referenceNow)
+        let index = makeIndex(clock: clock, cache: makeCache(), cacheWriteInterval: 300)
+        _ = index.rebuild()
+        index.waitForCacheWrites()
+        try FileManager.default.removeItem(at: cacheURL)
+
+        try writeSession("b", lines: [assistantLine(hoursAgo: 1)])
+        clock.now = Self.referenceNow.addingTimeInterval(300)
+        _ = index.rebuild(changed: change("b", .created))
+        index.waitForCacheWrites()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheURL.path), "not written at exactly the interval")
+    }
+
+    /// The app builds its index through the `environment:` initialiser, which
+    /// has to hand the cache on: `cache` defaults to `nil`, so dropping it
+    /// still compiles.
+    // breaks-if: SessionCorpusIndex.init(environment:) stops forwarding `cache`
+    func testTheEnvironmentInitialiserWritesTheCacheItIsGiven() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
+        let index = try SessionCorpusIndex(
+            environment: [ClaudeConfigDirectory.environmentVariable: configDirectory.path],
+            calendar: Self.utc,
+            cache: makeCache(),
+            now: { Self.referenceNow }
+        )
+
+        XCTAssertEqual(index.rebuild().events.count, 1)
+        index.waitForCacheWrites()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheURL.path), "the cache was not handed to the index")
+    }
+
+    // breaks-if: write() leaves its temporary file or an earlier copy next to the cache
     func testTheWriteLeavesOnlyTheCacheFileInItsFolder() throws {
         try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
         _ = launch(clock: Clock(Self.referenceNow))
@@ -606,6 +771,22 @@ final class SessionCorpusCacheTests: XCTestCase {
 
         let names = try FileManager.default.contentsOfDirectory(atPath: cacheURL.deletingLastPathComponent().path)
         XCTAssertEqual(names, ["session-index.plist"])
+    }
+
+    /// A hard link keeps pointing at the old file when the write moves a new
+    /// one into place, and sees the new bytes when the write overwrites it.
+    // breaks-if: write() stops using .atomic and overwrites the cache in place
+    func testAWriteReplacesTheCacheFileInsteadOfOverwritingIt() throws {
+        try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
+        _ = launch(clock: Clock(Self.referenceNow))
+        let old = try Data(contentsOf: cacheURL)
+        let link = root.appendingPathComponent("old.plist")
+        try FileManager.default.linkItem(at: cacheURL, to: link)
+
+        try makeCache().write([:])
+
+        XCTAssertEqual(try Data(contentsOf: link), old)
+        XCTAssertNotEqual(try Data(contentsOf: cacheURL), old)
     }
 
     // breaks-if: the cache stores more of a log line than usage fields
@@ -618,7 +799,8 @@ final class SessionCorpusCacheTests: XCTestCase {
 
         let bytes = try Data(contentsOf: cacheURL)
         XCTAssertNil(bytes.range(of: Data("PRIVATE-PROMPT-TEXT".utf8)))
-        XCTAssertGreaterThan(bytes.count, 0)
+        let cached = try XCTUnwrap(makeCache().load())
+        XCTAssertEqual(cached.values.reduce(0) { $0 + $1.recentEvents.count }, 2, "the fixture's replies must be in the cache")
     }
 
     func testTheDefaultCacheLivesUnderTheUserCachesFolder() throws {
@@ -627,10 +809,23 @@ final class SessionCorpusCacheTests: XCTestCase {
         XCTAssertEqual(url, caches.appendingPathComponent("de.example.app/session-index.plist"))
     }
 
+    /// A file manager that knows no user caches directory.
+    private final class NoCachesFileManager: FileManager, @unchecked Sendable {
+        override func urls(for directory: FileManager.SearchPathDirectory, in domainMask: FileManager.SearchPathDomainMask) -> [URL] {
+            []
+        }
+    }
+
+    // breaks-if: defaultURL force-unwraps the caches directory instead of returning nil
+    func testThereIsNoDefaultCacheWithoutAUserCachesFolder() {
+        XCTAssertNil(SessionCorpusCache.defaultURL(bundleIdentifier: "de.example.app", fileManager: NoCachesFileManager()))
+    }
+
     // MARK: - Stored shapes
 
-    /// A property list has no unsigned 64-bit integer, and half of all reply
-    /// hashes do not fit a signed one.
+    /// Reply keys are stored as the signed integer with the same bits, and half
+    /// of all reply hashes do not fit a signed one, so the bit cast must
+    /// round-trip at both ends of either range.
     func testReplyKeysSurviveAPropertyListAtEveryEdgeOfTheirRange() throws {
         struct Wrapper: Codable, Equatable { var keys: [ReplyKey] }
         let keys = [0, 1, UInt64(Int64.max), UInt64(Int64.max) + 1, UInt64.max].map(ReplyKey.init(hash:))
@@ -642,6 +837,7 @@ final class SessionCorpusCacheTests: XCTestCase {
         XCTAssertEqual(try PropertyListDecoder().decode(Wrapper.self, from: data).keys, keys)
     }
 
+    // breaks-if: the cache stores modification dates rounded to whole seconds
     func testAModificationDateWithFractionalSecondsSurvivesTheCache() throws {
         let url = try writeSession("a", lines: [assistantLine(hoursAgo: 1)])
         let odd = Self.referenceNow.addingTimeInterval(0.123_456_789)

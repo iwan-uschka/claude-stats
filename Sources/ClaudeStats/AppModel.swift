@@ -42,11 +42,11 @@ enum DefaultDisplayRange: String, CaseIterable, Identifiable {
 ///
 /// A value rather than a call so it can be computed off the main actor:
 /// ``UsageStoring/dailyUsage(days:)`` walks every retained event plus the
-/// folded day cells — about 11 ms against a real 14k-file corpus — and
-/// `ClaudeStatsApp.rebuildUsageStore` used to pay that on the main actor for
-/// every FSEvents rebuild. It now builds one of these on the rebuild queue,
-/// next to the store it describes, and ``AppModel/updateUsageStore(_:localStats:)``
-/// only assigns it.
+/// folded day cells — about 11 ms against a real 14k-file corpus — too much
+/// to pay on the main actor for every FSEvents rebuild. The `rebuild` closure
+/// `ClaudeStatsApp` hands to ``LocalHistoryScanner`` builds one of these on the
+/// rebuild queue, next to the store it describes, and
+/// ``AppModel/updateUsageStore(_:localStats:)`` only assigns it.
 struct LocalStatsLoad: Sendable {
     enum Outcome: Sendable, Equatable {
         case history(DailyUsageHistory)
@@ -419,9 +419,9 @@ final class AppModel: ObservableObject {
     /// without replacing the `AppModel` instance the views are bound to, and
     /// publishes its daily history immediately.
     ///
-    /// `localStats` is that history already read — by
-    /// `ClaudeStatsApp.rebuildUsageStore`, on the rebuild queue — so the main
-    /// actor only assigns it. Without one it is read here. A successful load
+    /// `localStats` is that history already read on the rebuild queue (see
+    /// ``LocalHistoryScanner``), so the main actor only assigns it. Without one it
+    /// is read here. A successful load
     /// is also checked against today afterwards, so one computed just before
     /// midnight and delivered just after is read again rather than kept; a
     /// failed load is not retried immediately, since the store hasn't changed.
@@ -890,7 +890,9 @@ extension AppModel {
         return model
     }
 
-    /// Cold-start state: nothing has been read yet.
+    /// No quota reading and no local history, with the first scan not pending:
+    /// the usage blocks draw "No local usage yet". The launch state is
+    /// ``previewLoadingHistory()``.
     static func previewEmpty() -> AppModel {
         AppModel(
             quotaProvider: MockQuotaProvider(),
