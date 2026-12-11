@@ -253,7 +253,7 @@ struct SettingsView: View {
             )
         )
         // A string literal is a LocalizedStringKey, so the Markdown link renders clickable.
-        Text("[cswap (claude-swap)](https://github.com/realiti4/claude-swap) is a separate multi-account switcher for Claude Code. It fetches each account's usage with that account's own login, so the bars stay right after you switch accounts.")
+        Text("[cswap (claude-swap)](https://github.com/realiti4/claude-swap) is a separate multi-account switcher for Claude Code. It fetches each account's usage with that account's own login, so the bars stay right after you switch accounts. While it is on, the usage charts also count sessions started with `cswap run`.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

@@ -54,6 +54,13 @@ final class LocalHistoryScanner<Output>: @unchecked Sendable {
         } catch {
             print("[ClaudeStats] Failed to start config-directory watcher: \(error)")
         }
+        rescan()
+    }
+
+    /// Queues a scan of the whole corpus, the way the first one runs. For a
+    /// change the watcher cannot report, such as a setting that adds or removes
+    /// a directory of logs.
+    func rescan() {
         handle(FileChangeBatch(changes: [FileChange(path: "", flags: [.requiresRescan])]))
     }
 

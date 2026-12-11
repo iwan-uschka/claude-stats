@@ -1452,6 +1452,43 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+    // breaks-if: `setCswapEnabled` stops announcing a change, so the session logs of `cswap run` stay in the charts after the switch is turned off
+    func testTurningCswapOnOrOffAsksForTheSessionLogsToBeReadAgain() throws {
+        let model = makeModel(defaults: try makeDefaults())
+        var announced = 0
+        model.sessionSourcesChanged = { announced += 1 }
+
+        model.setCswapEnabled(false)
+        XCTAssertEqual(announced, 1)
+        model.setCswapEnabled(true)
+        XCTAssertEqual(announced, 2)
+    }
+
+    // breaks-if: `setCswapEnabled` announces a change when the value did not move, so a repeated call rescans the whole corpus
+    func testSettingCswapToTheValueItAlreadyHasAnnouncesNothing() throws {
+        let model = makeModel(defaults: try makeDefaults())
+        var announced = 0
+        model.sessionSourcesChanged = { announced += 1 }
+
+        model.setCswapEnabled(true)
+        XCTAssertEqual(announced, 0, "on is the default")
+        model.setCswapEnabled(false)
+        model.setCswapEnabled(false)
+        XCTAssertEqual(announced, 1)
+    }
+
+    // breaks-if: `setCswapPath` announces a session source change, so every keystroke in the path field rescans the corpus
+    func testTypingACswapPathAnnouncesNothing() throws {
+        let model = makeModel(defaults: try makeDefaults())
+        var announced = 0
+        model.sessionSourcesChanged = { announced += 1 }
+
+        model.setCswapPath("~/b")
+        model.commitCswapPath()
+
+        XCTAssertEqual(announced, 0)
+    }
+
     // breaks-if: `setCswapPath` starts forcing a poll, so every keystroke in
     // the Settings path field runs cswap, or a cleared field stays saved.
     func testTypingACswapPathDoesNotPoll() async throws {

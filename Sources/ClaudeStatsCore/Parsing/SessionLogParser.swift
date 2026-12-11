@@ -265,33 +265,60 @@ public struct SessionLogParser: Sendable {
     /// Every session JSONL under `<configDirectory>/projects`, sorted by path so
     /// scans are deterministic.
     public static func sessionFileURLs(inConfigDirectory configDirectory: URL) -> [URL] {
-        let projects = configDirectory.appendingPathComponent("projects", isDirectory: true)
+        sessionFileURLs(inProjectsDirectories: [
+            configDirectory.appendingPathComponent("projects", isDirectory: true)
+        ])
+    }
+
+    /// Every session JSONL under any of `projectsDirectories`, recursively, in
+    /// one list sorted by path. A file that more than one directory reaches
+    /// (nested roots, or the same root twice) is listed once. A directory that
+    /// is missing or cannot be read contributes nothing and does not stop the
+    /// others.
+    public static func sessionFileURLs(inProjectsDirectories projectsDirectories: [URL]) -> [URL] {
+        var decorated: [(path: String, url: URL)] = []
+        for projects in projectsDirectories {
+            appendSessionFiles(under: projects, to: &decorated)
+        }
+        return sortedWithoutRepeats(decorated)
+    }
+
+    private static func appendSessionFiles(under projects: URL, to decorated: inout [(path: String, url: URL)]) {
         guard let enumerator = FileManager.default.enumerator(
             at: projects,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
+        ) else { return }
 
-        // Decorate-sort-undecorate, deliberately — not `sorted { $0.path < $1.path }`.
-        // `URL.path` re-materialises a CFURL→String bridge on every access, so a
-        // comparator that reads it pays two bridges per comparison: ~370k of them
-        // for a 13.5k-file corpus, measured at 436 ms per scan against 191 ms when
-        // each path is built exactly once. `SessionCorpusIndex.rebuild(changed:)`
-        // used to run this on every coalesced write, which is how that gap showed
-        // up as a periodic CPU spike; it now only runs it for a full scan (launch,
-        // dropped events, a vanished directory), so the sort is off the hot path
-        // but still on the one that decides startup cost.
-        //
         // Note for callers keying off these paths: the enumerator hands back
         // *symlink-resolved* URLs even for a base path that isn't resolved, so on
         // a `/var/folders/…` config directory these come out as `/private/var/…`.
         // `SessionCorpusIndex` has to bridge that to match watcher paths.
-        var decorated: [(path: String, url: URL)] = []
         for case let url as URL in enumerator where url.pathExtension.lowercased() == "jsonl" {
             decorated.append((url.path, url))
         }
+    }
+
+    /// Decorate-sort-undecorate, deliberately — not `sorted { $0.path < $1.path }`.
+    /// `URL.path` re-materialises a CFURL→String bridge on every access, so a
+    /// comparator that reads it pays two bridges per comparison: ~370k of them
+    /// for a 13.5k-file corpus, measured at 436 ms per scan against 191 ms when
+    /// each path is built exactly once. `SessionCorpusIndex.rebuild(changed:)`
+    /// used to run this on every coalesced write, which is how that gap showed
+    /// up as a periodic CPU spike; it now only runs it for a full scan (launch,
+    /// dropped events, a vanished directory), so the sort is off the hot path
+    /// but still on the one that decides startup cost.
+    private static func sortedWithoutRepeats(_ decorated: [(path: String, url: URL)]) -> [URL] {
+        var decorated = decorated
         decorated.sort { $0.path < $1.path }
-        return decorated.map(\.url)
+        var urls: [URL] = []
+        urls.reserveCapacity(decorated.count)
+        var previous: String?
+        for entry in decorated where entry.path != previous {
+            urls.append(entry.url)
+            previous = entry.path
+        }
+        return urls
     }
 
     // MARK: - Timestamps

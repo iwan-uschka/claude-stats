@@ -36,7 +36,9 @@ Two independent tiers, deliberately decoupled:
    token counts, cost math (per-model pricing), and a source breakdown via the
    `entrypoint` field already present on each line. Confirmed values on this machine: `cli`,
    `claude-vscode`, `sdk-cli` (Agent SDK / subagents / workflows / headless
-   `-p` runs). Only sees sessions whose JSONL lives on this Mac's disk.
+   `-p` runs). Only sees sessions whose JSONL lives on this Mac's disk. With
+   the `cswap` toggle on it also reads the logs of `cswap run` sessions (see
+   "Session logs of `cswap run`" below).
 2. **Live account-wide quota % (secondary, no estimate fallback).** Two
    built-in sources plus one optional one, all carrying Anthropic's own
    numbers, composed by
@@ -88,6 +90,8 @@ Two independent tiers, deliberately decoupled:
        switcher or not. The one switcher the app talks to is `cswap`, and only
        as a separate, optional source through its documented `--json`
        interface (below). Without it, the two passive sources work as before.
+       The one exception is the session logs of `cswap run`, which are read
+       from disk, not through `--json`; see "Session logs of `cswap run`".
      - **The optional `cswap` source** (`CswapQuotaProvider`, confidence
        `.cswap`, displayed as `official (cswap)`). The two passive sources
        carry no account identity of their own, so after a login switch they
@@ -109,6 +113,48 @@ Two independent tiers, deliberately decoupled:
          already reports `usage: null` for a measurement older than its own
          5-minute trust limit; the app's 10-minute staleness gate on
          `usageFetchedAt` sits behind that.
+       - **Session logs of `cswap run`** (`CswapSessionLogs`). This is the
+         one place the app reads cswap's files instead of its `--json`
+         output, because `cswap run <account>` starts Claude Code with its own
+         config directory, `~/.claude-swap-backup/sessions/<slot>-<email>/`
+         (the location claude-swap's README documents), and that run's logs go
+         to its `projects/`, not to `~/.claude/projects`. Without reading them,
+         "By source", "By model" and the estimated cost leave those sessions out.
+         - The app reads `projects/` in each directory under `sessions/`, in
+           addition to `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`). It opens
+           nothing else in a session directory, so credentials and state files
+           stay unread, and it runs no `cswap` binary for this.
+         - A `projects` that is a symbolic link is skipped, and so is a session
+           directory that is one. `cswap run --share-history` makes such a link,
+           pointing into `~/.claude`, whose logs are counted there. Entries in
+           `sessions/` that are not directories, hidden entries, and session
+           directories without a `projects` are skipped. One that cannot be read
+           does not stop the others.
+         - The same toggle as the quota source (Settings → Quota source) turns
+           this on and off. There is no second setting. Off, or without a
+           `sessions/` directory, the totals are what they were without it.
+           `AppModel.setCswapEnabled(_:)` calls `sessionSourcesChanged` on a real
+           change, and the app delegate answers with a full rescan
+           (`LocalHistoryScanner.rescan()`), so a flip needs no restart.
+         - `SessionCorpusIndex` takes the extra `projects` directories as a
+           closure it asks on every rebuild. A scoped rebuild is trusted only
+           while that list equals the one the last full scan read. Otherwise the
+           rebuild is a full scan, which is how a new account, a removed one and
+           a toggle flip reach the totals. A moved or renamed log counts once:
+           the reply registry ("One reply counts once, across the whole corpus", below) sees the old and the
+           new path as two copies of one reply.
+         - The watcher watches `sessions/`, or `~/.claude-swap-backup` until
+           that exists, because FSEvents reports nothing for a path that did not
+           exist when the watch began. The app delegate checks every 30 s
+           whether that directory changed (`CswapSessionLogs.watchedDirectory()`)
+           and restarts the watch when it did. A machine with no
+           `~/.claude-swap-backup` at all learns of its first account within
+           that interval.
+         - The charts stay machine-wide, with no split by account.
+         - **Accepted limitation.** Removing an account in cswap deletes its
+           session directory, so that account's history leaves the charts too.
+           The app keeps no copy of the logs. This comes from reading cswap's
+           code, not from observing it.
        - **`cswap list` can renew an expired token.** Unlike `cswap status`,
          which only reads the active account, `list` fetches every account
          and may refresh the token of a non-default one. That is `cswap`'s own
