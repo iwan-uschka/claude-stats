@@ -8,6 +8,7 @@
 
 ### Fixed
 - Token counts and estimated cost were about twice too high because a reply written as several log lines was counted once per line; each reply now counts once.
+- Temporary files the status line hook left in the app's support folder are now cleaned up.
 
 ## [0.9.19] - 2026-12-10
 

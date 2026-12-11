@@ -2,6 +2,32 @@ import XCTest
 @testable import ClaudeStatsCore
 
 final class FreshestQuotaProviderTests: XCTestCase {
+    // breaks-if: the cleanup moves into the statusline read, which never runs
+    // while `cswap` serves, so a `cswap` user's leftovers are never removed.
+    func testLeftoverTempFilesAreRemovedEvenWhileCswapServes() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FreshestQuotaProviderTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let leftover = directory.appendingPathComponent("statusline-utilization-cache.json.abcdef")
+        try Data().write(to: leftover)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -2 * StatuslineCacheReader.temporaryFileRetention)],
+            ofItemAtPath: leftover.path)
+        let live = QuotaSnapshot(
+            fiveHour: QuotaWindow(percentUsed: 12), sevenDay: nil, confidence: .cswap, capturedAt: Date())
+        let provider = FreshestQuotaProvider(
+            cswap: StubProvider(.success(live)),
+            statusline: StatuslineCacheReader(cacheDirectoryURL: directory),
+            cachedState: StubProvider(.failure(.noQuotaSourceAvailable)),
+            activeAccount: UnknownAccountReader())
+
+        let snapshot = try await provider.currentSnapshot()
+
+        XCTAssertEqual(snapshot.confidence, .cswap)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
+    }
+
     // MARK: - Fixtures
 
     /// A ``QuotaProviding`` whose every call is scripted, and which records

@@ -213,7 +213,7 @@ import os
 /// `fstat`, so it always describes the bytes that were parsed. The helper
 /// script's `mktemp` + `mv` rewrite gives every write a new inode — for
 /// session files. The legacy file (see "One file per session, not one file")
-/// predates that script and its write pattern isn't known, so it is always
+/// is only written by whatever older copy is still installed, so it is always
 /// read and parsed fresh rather than served from the fingerprint cache.
 ///
 /// The listing itself stays, but works on path strings rather than `URL`s —
@@ -223,7 +223,7 @@ import os
 /// re-applied on each read. Entries for files no longer in the listing are
 /// dropped as the listing is walked, and ``clearCache()`` empties the cache
 /// along with the files.
-public struct StatuslineCacheReader: QuotaProviding, OtherAccountReadingsReporting {
+public struct StatuslineCacheReader: QuotaProviding, OtherAccountReadingsReporting, LeftoverFileRemoving {
     /// Directory name used under Application Support.
     public static let cacheDirectoryName = "ClaudeStats"
     /// Sub-directory holding one cache file per Claude Code session.
@@ -235,6 +235,12 @@ public struct StatuslineCacheReader: QuotaProviding, OtherAccountReadingsReporti
     /// A session that quiet has nothing to contribute anyway: even the 7-day
     /// window it last saw has rolled over by now.
     public static let sessionRetention: TimeInterval = 7 * 24 * 60 * 60
+    /// A temp file this old has no writer left: the helper script fills one and
+    /// renames it within a single status line render.
+    public static let temporaryFileRetention: TimeInterval = 60 * 60
+    /// The helper script's own fingerprint cache beside the session directory.
+    /// Never read here, only named so its temp files can be recognized.
+    static let utilizationSidecarFileName = "statusline-utilization-cache.json"
     /// Top-level key holding the copy of `cachedUsageUtilization.utilization`.
     /// Same spelling as ``CachedUtilizationReader/utilizationKey`` on purpose:
     /// the object under it is the same object, so the same parsers read it.
@@ -420,6 +426,41 @@ public struct StatuslineCacheReader: QuotaProviding, OtherAccountReadingsReporti
         if let failure { throw failure }
     }
 
+    // MARK: - Leftover temp files
+
+    /// Deletes the `mktemp` files the helper script left behind. It renames
+    /// each one over its target, and a run stopped in between leaves it there.
+    /// Best-effort: nothing here can fail a poll.
+    func removeLeftoverTemporaryFiles() {
+        let cutoff = now().addingTimeInterval(-Self.temporaryFileRetention)
+        // Only older script copies wrote `legacyCacheFileName`, so only their
+        // interrupted runs can have left a temp file for it.
+        let targets = [Self.utilizationSidecarFileName, Self.legacyCacheFileName]
+        removeTemporaryFiles(in: cacheDirectoryURL.path, olderThan: cutoff) { targets.contains($0) }
+        removeTemporaryFiles(in: sessionCacheDirectoryURL.path, olderThan: cutoff) { $0.hasSuffix(".json") }
+    }
+
+    private func removeTemporaryFiles(
+        in directory: String, olderThan cutoff: Date, isTarget: (String) -> Bool
+    ) {
+        for name in (try? fileManager.contentsOfDirectory(atPath: directory)) ?? [] {
+            // `mktemp`'s `.XXXXXX`: a dot and six ASCII letters or digits.
+            let suffix = name.suffix(7)
+            guard suffix.count == 7, suffix.first == ".",
+                suffix.dropFirst().allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+                isTarget(String(name.dropLast(7)))
+            else { continue }
+
+            let path = directory + "/" + name
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)) < cutoff
+            else { continue }
+            // `unlink`, not `removeItem`: it can never take a directory along.
+            unlink(path)
+        }
+    }
+
     // MARK: - Reading the files
 
     /// One parsed cache file: the two windows as they actually appeared (either
@@ -517,8 +558,8 @@ public struct StatuslineCacheReader: QuotaProviding, OtherAccountReadingsReporti
             // Session files are always written by this repo's own helper
             // script, whose `mktemp` + `mv` rewrite guarantees a fresh inode
             // on every write — so an unchanged fingerprint means unchanged
-            // bytes. The legacy file predates that script and its write
-            // pattern isn't known, so it always takes the slow path: it's a
+            // bytes. The legacy file is only written by whatever older copy
+            // is still installed, so it always takes the slow path: it's a
             // single low-frequency file, not the thing this cache targets.
             if isSessionFile, let cached = previous[path], FileFingerprint(path: path) == cached.fingerprint {
                 file = cached

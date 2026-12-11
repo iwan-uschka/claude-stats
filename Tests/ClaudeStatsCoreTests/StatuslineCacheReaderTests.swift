@@ -892,6 +892,123 @@ final class StatuslineCacheReaderTests: XCTestCase {
         }
     }
 
+    // MARK: - Leftover temp files
+
+    /// Writes one file `age` seconds old, relative to the cache directory.
+    @discardableResult
+    private func plant(_ path: String, age: TimeInterval) throws -> URL {
+        let url = directory.appendingPathComponent(path)
+        try Data().write(to: url)
+        try setModificationDate(now.addingTimeInterval(-age), of: url)
+        return url
+    }
+
+    private func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private let old = StatuslineCacheReader.temporaryFileRetention + 1
+
+    // breaks-if: one of the three kinds of leftover (the utilization sidecar
+    // and session files of the current hook script, the single cache file of
+    // older copies) is left out, so it piles up. Also breaks if a second pass
+    // fails on what the first removed.
+    func testOldTempFilesOfEveryKindAreRemoved() throws {
+        let leftovers = try [
+            plant("statusline-utilization-cache.json.1kVpfY", age: old),
+            plant("statusline-cache.json.49bTbe", age: old),
+            plant("statusline-cache/session-a.json.9lcdqu", age: old),
+        ]
+
+        makeReader().removeLeftoverTemporaryFiles()
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertEqual(leftovers.filter(exists), [])
+    }
+
+    // breaks-if: the age check is dropped or inverted, so the file a running
+    // hook is still filling is deleted under it.
+    func testATempFileStillWithinTheRetentionIsKept() throws {
+        let kept = try [
+            plant("statusline-utilization-cache.json.aaaaaa", age: 0),
+            plant("statusline-utilization-cache.json.bbbbbb",
+                  age: StatuslineCacheReader.temporaryFileRetention),
+            plant("statusline-cache/session-a.json.cccccc", age: 30),
+        ]
+
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertEqual(kept.filter(exists), kept)
+    }
+
+    // breaks-if: the name rule is loosened (any suffix, any prefix), so the
+    // real cache files or somebody else's files are deleted.
+    func testOnlyNamesTheHookScriptCreatesAreRemoved() throws {
+        let kept = try [
+            "statusline-utilization-cache.json",
+            "statusline-cache.json",
+            "statusline-cache/session-a.json",
+            "statusline-cache/session.abcdef",
+            "statusline-cache.json.abcde",
+            "statusline-cache.json.abcdefg",
+            "statusline-cache.json.abc-ef",
+            "statusline-cache.json.abcd\u{e9}f",
+            "other.json.abcdef",
+        ].map { try plant($0, age: old) }
+
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertEqual(kept.filter(exists), kept)
+    }
+
+    // breaks-if: `unlink` is replaced by a recursive removal and the file type
+    // check is dropped too, so a directory with a matching name is deleted with
+    // everything in it.
+    func testADirectoryWithATempFileNameIsKept() throws {
+        let folder = directory.appendingPathComponent("statusline-cache.json.abcdef", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try setModificationDate(now.addingTimeInterval(-old), of: folder)
+
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertTrue(exists(folder))
+    }
+
+    // breaks-if: the `S_IFREG` check is removed, so a symlink with a temp file
+    // name is unlinked.
+    func testASymlinkWithATempFileNameIsKept() throws {
+        let target = try plant("elsewhere", age: old)
+        let link = directory.appendingPathComponent("statusline-cache.json.abcdef")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        // Age the link itself, which is what `lstat` reads.
+        let seconds = Int(now.addingTimeInterval(-old).timeIntervalSince1970)
+        var times = [timeval(tv_sec: seconds, tv_usec: 0), timeval(tv_sec: seconds, tv_usec: 0)]
+        XCTAssertEqual(lutimes(link.path, &times), 0)
+
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertNoThrow(try FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+    }
+
+    // breaks-if: a failed removal or a missing directory becomes a crash or
+    // stops the pass, so one stuck file keeps all the others.
+    func testAFileThatCannotBeRemovedAndAMissingDirectoryAreIgnored() throws {
+        // The removable files share the stuck one's directory, and one more
+        // sits in the directory processed after it.
+        let stuck = try plant("statusline-cache.json.000000", age: old)
+        let others = try (0..<8).map { try plant("statusline-cache.json.aaaaa\($0)", age: old) }
+            + [plant("statusline-cache/session-a.json.abcdef", age: old)]
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: stuck.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: stuck.path) }
+
+        makeReader().removeLeftoverTemporaryFiles()
+
+        XCTAssertTrue(exists(stuck))
+        XCTAssertEqual(others.filter(exists), [])
+        StatuslineCacheReader(cacheDirectoryURL: directory.appendingPathComponent("absent"))
+            .removeLeftoverTemporaryFiles()
+    }
+
     // MARK: - Pruning
 
     /// A session file nobody has written in a week has nothing to contribute —

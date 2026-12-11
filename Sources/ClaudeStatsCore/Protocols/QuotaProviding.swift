@@ -116,6 +116,12 @@ extension QuotaProviding {
     public func currentCswapAccounts() async -> CswapAccountsReading { .unavailable }
 }
 
+/// A quota source whose writer can leave files behind that someone has to
+/// delete.
+protocol LeftoverFileRemoving {
+    func removeLeftoverTemporaryFiles()
+}
+
 /// A quota source that can see readings for accounts other than the active
 /// one, and can say whether it has any — the single question
 /// ``FreshestQuotaProvider`` needs answered to tell "readings exist, none of

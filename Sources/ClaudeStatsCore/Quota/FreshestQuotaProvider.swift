@@ -134,6 +134,10 @@ public struct FreshestQuotaProvider: QuotaProviding {
     }
 
     public func currentSnapshot() async throws -> QuotaSnapshot {
+        // Here, not in the statusline read: while `cswap` serves, that read
+        // never happens.
+        (statusline as? any LeftoverFileRemoving)?.removeLeftoverTemporaryFiles()
+
         // `cswap` first, when wired up. Its failure is kept only to rank it
         // against the others' if every source fails.
         var cswapError: Error?
