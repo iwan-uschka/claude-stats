@@ -601,3 +601,55 @@ final class DisplayFormatAccountLineTests: XCTestCase {
             "no reading now, last good one 1m ago")
     }
 }
+
+final class DisplayFormatResetTimeTests: XCTestCase {
+    private let locale = Locale(identifier: "en_US")
+    private let utc = TimeZone(identifier: "UTC")!
+    /// 2026-12-11T03:00:00Z, a Friday.
+    private let reset = Date(timeIntervalSince1970: 1_796_958_000)
+
+    private func line(
+        resetsAt: Date?, now: Date? = nil, locale: Locale? = nil, timeZone: TimeZone? = nil
+    ) -> String? {
+        DisplayFormat.resetTimeLine(
+            QuotaWindow(percentUsed: 50, resetsAt: resetsAt),
+            from: now ?? reset.addingTimeInterval(-3600),
+            locale: locale ?? self.locale,
+            timeZone: timeZone ?? utc
+        )
+        // ICU puts a narrow no-break space before AM/PM.
+        .map { $0.replacingOccurrences(of: "\u{202F}", with: " ") }
+    }
+
+    func testNamesTheWeekdayDateAndTime() throws {
+        let text = try XCTUnwrap(line(resetsAt: reset))
+        XCTAssertTrue(text.hasPrefix("Resets Fri, Dec 11"), text)
+        XCTAssertTrue(text.hasSuffix("3:00 AM"), text)
+    }
+
+    func testUsesTheGivenTimeZoneAndLocale() throws {
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        let text = try XCTUnwrap(
+            line(resetsAt: reset, locale: Locale(identifier: "de_DE"), timeZone: berlin))
+        XCTAssertTrue(text.contains("Fr"), text)
+        XCTAssertTrue(text.contains("11. Dez"), text)
+        XCTAssertTrue(text.hasSuffix("04:00"), text)
+    }
+
+    // breaks-if: the time is truncated to the minute instead of rounded.
+    func testRoundsToTheNearestMinute() {
+        let onTheMinute = line(resetsAt: reset)
+        XCTAssertEqual(line(resetsAt: reset.addingTimeInterval(-0.1)), onTheMinute)
+        XCTAssertEqual(line(resetsAt: reset.addingTimeInterval(29)), onTheMinute)
+        XCTAssertNotEqual(line(resetsAt: reset.addingTimeInterval(31)), onTheMinute)
+    }
+
+    // breaks-if: a passed or unknown reset is still announced as upcoming.
+    func testNothingWithoutAnUpcomingReset() {
+        XCTAssertNil(line(resetsAt: nil))
+        XCTAssertNil(line(resetsAt: reset, now: reset))
+        XCTAssertNil(line(resetsAt: reset, now: reset.addingTimeInterval(1)))
+        XCTAssertNotNil(line(resetsAt: reset, now: reset.addingTimeInterval(-1)))
+        XCTAssertNil(DisplayFormat.resetTimeLine(nil, from: reset))
+    }
+}

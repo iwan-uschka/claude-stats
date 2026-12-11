@@ -67,6 +67,27 @@ public enum DisplayFormat {
         return duration(interval)
     }
 
+    /// A quota row's tooltip line, such as `Resets Fri, Dec 11 at 4:00 AM`,
+    /// in the reader's own locale and time zone. The countdown column says how
+    /// long is left, this says when that is.
+    ///
+    /// `nil` when there is no window, it has no `resets_at`, or the reset has
+    /// passed. Rounded to the nearest minute, so `03:59:59.9` reads as 4:00.
+    public static func resetTimeLine(
+        _ window: QuotaWindow?,
+        from now: Date,
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String? {
+        guard let window, window.timeUntilReset(from: now) != nil, let resetsAt = window.resetsAt
+        else { return nil }
+        let minute = Date(
+            timeIntervalSinceReferenceDate: (resetsAt.timeIntervalSinceReferenceDate / 60).rounded() * 60)
+        let style = Date.FormatStyle(locale: locale, timeZone: timeZone)
+            .weekday(.abbreviated).month(.abbreviated).day().hour().minute()
+        return "Resets \(minute.formatted(style))"
+    }
+
     /// The quota title row's source tag: `nil` for a statusline capture,
     /// `cached` for Claude Code's own cached copy. No age and no "stale"
     /// suffix — the reading's freshness is not shown; an over-threshold
@@ -354,9 +375,9 @@ public enum DisplayFormat {
     ///
     /// Not read off the row — the row itself shows a percentage plus
     /// ``creditsLimitCaption(_:locale:)``, but the amount actually spent isn't
-    /// on the row at all, so the tooltip states it in full. Not spoken by
-    /// VoiceOver either: the row's combined accessibility element reads its
-    /// visible texts, and `.help()` tooltips aren't among them.
+    /// on the row at all, so the tooltip states it in full. VoiceOver gets it
+    /// only as the row's hint (from `.help()`), not as part of the combined
+    /// element's visible texts.
     public static func moneySpend(
         used: MoneyAmount,
         limit: MoneyAmount,

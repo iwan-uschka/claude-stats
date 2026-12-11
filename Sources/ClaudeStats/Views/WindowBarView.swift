@@ -25,6 +25,17 @@ struct WindowBarView: View {
     /// the original, always-shows-placeholder behavior so the two main bars
     /// don't have to opt back in.
     var showsPendingResetPlaceholder: Bool = true
+    /// Explanation for a row that needs one, shown in the tooltip under the
+    /// reset time. Passed in because a second `.help()` on the row would
+    /// compete with this view's own.
+    var helpNote: String?
+
+    /// The reset time, then ``helpNote``. Empty, so no tooltip, with neither.
+    var tooltip: String {
+        [DisplayFormat.resetTimeLine(window, from: now), helpNote]
+            .compactMap { $0 }
+            .joined(separator: "\n")
+    }
 
     var body: some View {
         HStack(spacing: PopoverMetrics.rowSpacing) {
@@ -87,6 +98,7 @@ struct WindowBarView: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .help(tooltip)
     }
 }
 

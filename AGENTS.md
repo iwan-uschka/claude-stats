@@ -810,9 +810,15 @@ me@example.com                  cached
                                     is 80 pt, sized to the payload-labelled rows
                                     (`Sonnet weekly`), and everything those two
                                     gave up went to the bar, now 123 pt wide.
-                                    Tooltips and VoiceOver still say "5-hour
-                                    window", since nothing competes for width
-                                    there.
+                                    **Hovering a window row** (5-hour, 7-day,
+                                    scoped weekly) gives the reset's weekday,
+                                    date and time (`resetTimeLine`), and
+                                    VoiceOver gets it as the row's hint. The
+                                    reset line is left out once the reset has
+                                    passed or when there is no `resets_at`.
+                                    Then a scoped row still shows its
+                                    explanatory note, and the two account-wide
+                                    rows show no tooltip.
                                     **The bar, the percentage and the trailing
                                     reading all sit flush against each other**
                                     in one zero-spacing stack, so the row's

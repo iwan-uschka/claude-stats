@@ -367,14 +367,14 @@ struct PopoverView: View {
     /// empty when the entry has no `resets_at`, which is the common case — an
     /// absent reset here means "not reported", not `pending` the way it
     /// does for the two account-wide bars.
-    private func scopedWeeklyRow(_ limit: QuotaScopedLimit) -> some View {
+    func scopedWeeklyRow(_ limit: QuotaScopedLimit) -> WindowBarView {
         WindowBarView(
             title: "\(limit.label) weekly",
             window: limit.window,
             now: now,
-            showsPendingResetPlaceholder: false
+            showsPendingResetPlaceholder: false,
+            helpNote: "Claude Code's own scoped weekly limit for \(limit.label), reported exactly as it comes from Claude Code. What the percentage is measured against is not documented."
         )
-        .help("Claude Code's own scoped weekly limit for \(limit.label), reported exactly as it comes from Claude Code. What the percentage is measured against is not documented.")
     }
 
     /// Organisation usage credits: money spent against a monthly cap, not a
