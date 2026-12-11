@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Hovering a quota row shows the date and time its window resets.
+
 ### Changed
 - The menu bar icon appears at once while the session logs are read in the background, logs older than the 30-day chart are skipped, and parsed results are kept between launches.
 - With cswap installed, the popover shows every cswap account, in two columns once a second account gets a block, and marks the default login.
