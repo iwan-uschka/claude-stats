@@ -141,6 +141,10 @@ public final class SessionCorpusIndex {
     private static let logger = Logger(subsystem: "de.bitgrip.claude-stats", category: "SessionCorpusCache")
 
     private let configDirectory: URL
+    /// Further `projects` directories to read next to `<configDirectory>/projects`,
+    /// asked again on every rebuild so a directory that appears or disappears
+    /// while the app runs is seen. See ``init(configDirectory:parser:retention:windowDays:calendar:cache:cacheWriteInterval:cacheWriteFailed:now:extraProjectsDirectories:parseFile:)``.
+    private let extraProjectsDirectories: () -> [URL]
     private let retention: TimeInterval
     /// Local days the charts cover. See ``windowFileCutoff(now:)``.
     private let windowDays: Int
@@ -192,9 +196,16 @@ public final class SessionCorpusIndex {
     /// always a full one even when handed a batch.
     private var hasScannedFullCorpus = false
 
+    /// The `projects` directories the last full scan read, as paths. A scoped
+    /// rebuild only trusts its batch while this is still the current set: a
+    /// directory that joined or left cannot be told apart from noise by the
+    /// paths of one batch.
+    private var scannedRoots: [String] = []
+
     /// - Parameters:
     ///   - environment: consulted for `$CLAUDE_CONFIG_DIR`, like the stores.
     ///   - retention: see ``defaultRetention``.
+    ///   - extraProjectsDirectories: see the designated initialiser.
     /// - Throws: ``ClaudeStatsError/configDirectoryNotFound``.
     public convenience init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -203,7 +214,8 @@ public final class SessionCorpusIndex {
         windowDays: Int = LocalLogUsageStore.chartWindowDays,
         calendar: Calendar = .current,
         cache: SessionCorpusCache? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        extraProjectsDirectories: @escaping () -> [URL] = { [] }
     ) throws {
         let directory = try ClaudeConfigDirectory.resolve(environment: environment)
         self.init(
@@ -213,10 +225,20 @@ public final class SessionCorpusIndex {
             windowDays: windowDays,
             calendar: calendar,
             cache: cache,
-            now: now
+            now: now,
+            extraProjectsDirectories: extraProjectsDirectories
         )
     }
 
+    /// - Parameter extraProjectsDirectories: `projects` directories to read in
+    ///   addition to `<configDirectory>/projects`, for logs that live outside
+    ///   the config directory (see ``CswapSessionLogs``). Called on every
+    ///   rebuild, on the index's queue, and may return a different list each
+    ///   time. Directories that do not exist or cannot be read count for
+    ///   nothing. A change in the list makes the next rebuild a full scan, so a
+    ///   directory added reads in whole and a directory removed takes its files
+    ///   out of the totals. A reply a file in one directory shares with a file
+    ///   in another counts once, like any other repeated reply.
     public init(
         configDirectory: URL,
         parser: SessionLogParser = SessionLogParser(),
@@ -227,9 +249,11 @@ public final class SessionCorpusIndex {
         cacheWriteInterval: TimeInterval = SessionCorpusIndex.defaultCacheWriteInterval,
         cacheWriteFailed: (@Sendable (Error) -> Void)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
+        extraProjectsDirectories: @escaping () -> [URL] = { [] },
         parseFile: ((URL) -> SessionLogParser.ParseResult)? = nil
     ) {
         self.configDirectory = configDirectory
+        self.extraProjectsDirectories = extraProjectsDirectories
         self.retention = retention
         self.windowDays = windowDays
         self.calendar = calendar
@@ -258,19 +282,27 @@ public final class SessionCorpusIndex {
     ///   removed or renamed
     ///   (``FileChangeBatch/containsRemovedOrRenamedDirectory``) — FSEvents
     ///   names no children for those, so the batch is not a complete account
-    ///   of what changed.
+    ///   of what changed. The same goes when the set of `projects` directories
+    ///   differs from the one the last full scan read.
     public func rebuild(changed batch: FileChangeBatch? = nil) -> LocalLogUsageStore {
         let now = nowProvider()
         let cutoff = now.addingTimeInterval(-retention)
         let fileCutoff = windowFileCutoff(now: now)
+        let roots = currentRoots()
 
         if let batch,
            hasScannedFullCorpus,
            !batch.requiresFullRescan,
-           !batch.containsRemovedOrRenamedDirectory {
-            scan(changes: batch.contentChanges(withExtension: "jsonl"), before: cutoff, fileCutoff: fileCutoff)
+           !batch.containsRemovedOrRenamedDirectory,
+           roots.map(\.path) == scannedRoots {
+            scan(
+                changes: batch.contentChanges(withExtension: "jsonl"),
+                roots: roots,
+                before: cutoff,
+                fileCutoff: fileCutoff
+            )
         } else {
-            scanFullCorpus(before: cutoff, fileCutoff: fileCutoff)
+            scanFullCorpus(roots: roots, before: cutoff, fileCutoff: fileCutoff)
         }
 
         let snapshot = assembleSnapshot()
@@ -336,11 +368,12 @@ public final class SessionCorpusIndex {
 
     // MARK: - Scanning
 
-    /// Enumerate and stat every session file under `projects/`, reparsing the
+    /// Enumerate and stat every session file under the `projects/` directories
+    /// (see ``currentRoots()``), reparsing the
     /// ones whose (modification date, size) moved and dropping entries for the
     /// ones that are gone or older than `fileCutoff`. Rebuilds
     /// ``orderedPaths`` from the enumeration.
-    private func scanFullCorpus(before cutoff: Date, fileCutoff: Date) {
+    private func scanFullCorpus(roots: [URL], before cutoff: Date, fileCutoff: Date) {
         if !hasScannedFullCorpus { loadCache() }
         var seen = Set<String>()
         // Scan order, retained: `sessionFileURLs` already yields paths sorted, so
@@ -350,7 +383,7 @@ public final class SessionCorpusIndex {
         var scannedPaths: [String] = []
         var reparsedCount = 0
         let statPass = Self.signposter.beginInterval("StatPass", id: Self.signposter.makeSignpostID())
-        for url in SessionLogParser.sessionFileURLs(inConfigDirectory: configDirectory) {
+        for url in SessionLogParser.sessionFileURLs(inProjectsDirectories: roots) {
             guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
                   let modificationDate = values.contentModificationDate,
                   let fileSize = values.fileSize
@@ -381,6 +414,7 @@ public final class SessionCorpusIndex {
         }
         for path in files.keys where !seen.contains(path) { drop(path: path, before: cutoff) }
         orderedPaths = scannedPaths
+        scannedRoots = roots.map(\.path)
         hasScannedFullCorpus = true
         Self.signposter.endInterval(
             "StatPass", statPass,
@@ -404,11 +438,11 @@ public final class SessionCorpusIndex {
     /// no `stat`, no enumeration — and files just reparsed above were folded on
     /// the way in, so the sweep finds nothing left to fold for them and can't
     /// double-count.
-    private func scan(changes: [FileChange], before cutoff: Date, fileCutoff: Date) {
+    private func scan(changes: [FileChange], roots: [URL], before cutoff: Date, fileCutoff: Date) {
         let scopedScan = Self.signposter.beginInterval("ScopedScan", id: Self.signposter.makeSignpostID())
         var reparsedCount = 0
         var removedCount = 0
-        let prefixes = projectsPrefixes()
+        let prefixes = roots.map { projectsPrefixes(for: $0) }
 
         for change in changes {
             // Batch paths come from FSEvents in fully resolved form, which need
@@ -721,18 +755,30 @@ public final class SessionCorpusIndex {
 
     // MARK: - Path space
 
-    /// The two spellings of the `projects/` root a path can arrive in, each with
+    /// The `projects` directories to read now: `<configDirectory>/projects`
+    /// first, then whatever ``extraProjectsDirectories`` lists, without a
+    /// directory twice.
+    private func currentRoots() -> [URL] {
+        var roots = [configDirectory.appendingPathComponent("projects", isDirectory: true)]
+        var seen = Set(roots.map(\.path))
+        for extra in extraProjectsDirectories() where seen.insert(extra.path).inserted {
+            roots.append(extra)
+        }
+        return roots
+    }
+
+    /// The two spellings of one `projects/` root a path can arrive in, each with
     /// a trailing separator so a prefix test can't match a sibling directory
     /// whose name merely starts the same:
     ///
-    /// - *declared* — ``configDirectory`` with `projects` appended, which
+    /// - *declared* — the root as ``currentRoots()`` names it, which
     ///   ``ClaudeConfigDirectory/resolve(environment:homeDirectory:fileManager:)``
     ///   only *standardizes*, symlinks and all.
     /// - *resolved* — the same directory with symlinks followed through. FSEvents
     ///   reports paths in this form and nothing else, so it is the only form a
     ///   watcher batch ever carries.
     ///
-    /// The two differ whenever the config directory sits behind a symlink —
+    /// The two differ whenever the root sits behind a symlink —
     /// `$CLAUDE_CONFIG_DIR` under `/tmp` or `/var/folders/…`, where macOS's
     /// `/var → /private/var` link makes every watcher path `/private/…`. Without
     /// translating between them a scoped rebuild matches nothing, falls through
@@ -744,31 +790,40 @@ public final class SessionCorpusIndex {
     /// path, so `SessionLogParser.sessionFileURLs` yields resolved paths from a
     /// `/var/folders/…` config directory. Rather than bake that in, this checks
     /// the spelling of a key the index already holds and only falls back to the
-    /// measured behaviour for an empty corpus.
+    /// measured behaviour for an empty root.
     ///
     /// Resolution goes through ``ConfigDirectoryWatcher/resolvedPath(_:)`` rather
     /// than `URL.resolvingSymlinksInPath()` on purpose — see that method for why
     /// the Foundation one gives the wrong answer here. Recomputed per scoped
-    /// rebuild (one `realpath`, against the corpus-wide enumeration this lane
-    /// removes) so that a `projects/` created after launch is picked up.
-    private func projectsPrefixes() -> (scanned: String, watched: String) {
-        let projects = configDirectory.appendingPathComponent("projects", isDirectory: true).path
-        let declared = projects + "/"
-        let resolved = ConfigDirectoryWatcher.resolvedPath(projects) + "/"
-        if let known = orderedPaths.first {
-            if known.hasPrefix(declared) { return (scanned: declared, watched: resolved) }
-            if known.hasPrefix(resolved) { return (scanned: resolved, watched: declared) }
+    /// rebuild (one `realpath` per root, against the corpus-wide enumeration this
+    /// lane removes) so that a `projects/` created after launch is picked up.
+    private func projectsPrefixes(for root: URL) -> (scanned: String, watched: String) {
+        let declared = root.path + "/"
+        let resolved = ConfigDirectoryWatcher.resolvedPath(root.path) + "/"
+        if declared != resolved {
+            if holdsKey(withPrefix: declared) { return (scanned: declared, watched: resolved) }
+            if holdsKey(withPrefix: resolved) { return (scanned: resolved, watched: declared) }
         }
         return (scanned: resolved, watched: declared)
     }
 
+    /// Whether some path in ``orderedPaths`` starts with `prefix`. A binary
+    /// search, since the list is sorted and can hold the whole corpus.
+    private func holdsKey(withPrefix prefix: String) -> Bool {
+        let index = Self.insertionIndex(of: prefix, in: orderedPaths)
+        return index < orderedPaths.count && orderedPaths[index].hasPrefix(prefix)
+    }
+
     /// `path` as this index keys it, or `nil` when it names something outside
-    /// this corpus (anything under a different root — a test's own scratch
-    /// files, another config directory) and so has nothing to update.
-    private func cacheKey(for path: String, prefixes: (scanned: String, watched: String)) -> String? {
-        if path.hasPrefix(prefixes.scanned) { return path }
-        if path.hasPrefix(prefixes.watched) {
-            return prefixes.scanned + path.dropFirst(prefixes.watched.count)
+    /// every root (anything under a different directory — a test's own scratch
+    /// files, another config directory, a file beside a `projects/` in a session
+    /// directory) and so has nothing to update.
+    private func cacheKey(for path: String, prefixes: [(scanned: String, watched: String)]) -> String? {
+        for prefix in prefixes {
+            if path.hasPrefix(prefix.scanned) { return path }
+            if path.hasPrefix(prefix.watched) {
+                return prefix.scanned + path.dropFirst(prefix.watched.count)
+            }
         }
         return nil
     }

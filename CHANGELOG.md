@@ -10,6 +10,7 @@
 - With cswap installed, the popover shows every cswap account, in two columns once a second account gets a block, and marks the default login.
 
 ### Fixed
+- Usage charts and the estimated cost now include sessions started with `cswap run` while the cswap toggle is on.
 - Token counts and estimated cost were about twice too high because a reply written as several log lines was counted once per line; each reply now counts once.
 - Temporary files the status line hook left in the app's support folder are now cleaned up.
 

@@ -42,6 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
     private var model: AppModel?
     private var watcher: ConfigDirectoryWatcher?
+    /// The scanner's batch handler, kept so the watcher can be started again.
+    private var watchHandler: LocalHistoryScanner<(LocalLogUsageStore, LocalStatsLoad)>.BatchHandler?
+    /// Moves ``watcher`` when the paths to watch change.
+    private var watchPaths: WatchPathTracker?
+    private var watchCheck: Timer?
     /// Launch order and rebuild loop for the local history. `nil` on sample
     /// data. Created in `applicationDidFinishLaunching`, once the model exists.
     private var scanner: LocalHistoryScanner<(LocalLogUsageStore, LocalStatsLoad)>?
@@ -66,7 +71,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let usingSampleData: Bool
         do {
             let calendar = Calendar.current
-            let index = try SessionCorpusIndex(calendar: calendar, cache: Self.sessionCache(timeZone: calendar.timeZone))
+            let index = try SessionCorpusIndex(
+                calendar: calendar,
+                cache: Self.sessionCache(timeZone: calendar.timeZone),
+                // Read again on every rebuild: the Settings switch can flip
+                // and an account can run for the first time while the app runs.
+                extraProjectsDirectories: {
+                    CswapSessionLogs.projectsDirectories(settings: CswapSettings.load(from: .standard))
+                }
+            )
             self.corpusIndex = index
             usageStore = LocalLogUsageStore(events: [], calendar: calendar)
             usingSampleData = false
@@ -132,25 +145,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.startBackgroundPolling()
         model.startUpdater()
 
-        // Watch only the session-log tree, not the whole config root: Claude
+        // Watch only the session-log trees, not the whole config root: Claude
         // Code continuously writes `todos/`, `history.jsonl`,
         // `shell-snapshots/`, and `statsig/` under the config root, none of
-        // which affect usage stats.
+        // which affect usage stats. `cswap run` sessions keep their logs under
+        // `~/.claude-swap-backup/sessions/`, watched whether or not the Settings
+        // switch is on, so a flip needs no new watcher: the index reads that
+        // directory only while the switch is on.
         if let index = corpusIndex {
-            let watchedPath = ClaudeConfigDirectory.candidate()
-                .appendingPathComponent("projects", isDirectory: true)
-                .path
             // The index is confined to `rebuildQueue`, where `rebuild` runs.
             nonisolated(unsafe) let confinedIndex = index
             let scanner = LocalHistoryScanner<(LocalLogUsageStore, LocalStatsLoad)>(
                 queue: rebuildQueue,
                 startWatching: { [weak self] handler in
-                    let watcher = ConfigDirectoryWatcher(
-                        configuration: .init(path: watchedPath, requiresExistingPaths: false),
-                        onChange: handler
-                    )
-                    self?.watcher = watcher
-                    try watcher.start()
+                    self?.watchHandler = handler
+                    try self?.watchPaths?.startWatching()
                 },
                 rebuild: { @Sendable changes in
                     let fresh = confinedIndex.rebuild(changed: changes)
@@ -167,7 +176,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
             self.scanner = scanner
+            watchPaths = WatchPathTracker(
+                paths: Self.watchedPaths,
+                start: { [weak self] paths in try self?.startWatcher(on: paths) ?? false },
+                onMoved: { [weak scanner] in scanner?.rescan() }
+            )
+            model.sessionSourcesChanged = { [weak scanner] in scanner?.rescan() }
             scanner.launch()
+            watchCheck = Timer.scheduledTimer(withTimeInterval: Self.watchCheckInterval, repeats: true) {
+                [weak self] _ in
+                self?.watchPaths?.checkForMove()
+            }
         }
+    }
+
+    /// How often to look for a `cswap` directory that appeared after launch.
+    private static let watchCheckInterval: TimeInterval = 30
+
+    /// What to watch now: the session-log tree under the config directory, and
+    /// the nearest existing directory above the `cswap run` logs.
+    /// FSEvents reports nothing for a path that did not exist when the watch
+    /// began, so the second entry moves when `~/.claude-swap-backup`, then
+    /// `sessions/`, comes into being.
+    private static func watchedPaths() -> [String] {
+        var paths = [
+            ClaudeConfigDirectory.candidate()
+                .appendingPathComponent("projects", isDirectory: true)
+                .path
+        ]
+        if let cswap = CswapSessionLogs.watchedDirectory() { paths.append(cswap.path) }
+        return paths
+    }
+
+    /// Starts a watcher on `paths` and retires the previous one once the new
+    /// one runs. `false` before the scanner handed over its change handler.
+    private func startWatcher(on paths: [String]) throws -> Bool {
+        guard let handler = watchHandler else { return false }
+        let watcher = ConfigDirectoryWatcher(
+            configuration: .init(paths: paths, requiresExistingPaths: false),
+            onChange: handler
+        )
+        try watcher.start()
+        self.watcher?.stop()
+        self.watcher = watcher
+        return true
     }
 }

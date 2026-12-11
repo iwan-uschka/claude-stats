@@ -218,6 +218,10 @@ final class AppModel: ObservableObject {
     /// picked up by the next poll without rebuilding the provider.
     @Published private(set) var cswapSettings: CswapSettings
 
+    /// Called when a setting changes which session logs the charts read, so
+    /// the owner of the log scan can run it again. Set by the app delegate.
+    var sessionSourcesChanged: (() -> Void)?
+
     /// The trimmed path the last ``commitCswapPath(onlyIfChanged:)`` polled
     /// with, starting at the one loaded at launch.
     private var committedCswapPath: String?
@@ -336,9 +340,14 @@ final class AppModel: ObservableObject {
 
     /// Turns the `cswap` source on or off, persists it, and polls straight
     /// away so the bars show the change rather than waiting for the throttle.
+    /// The switch also decides whether the session logs of `cswap run` count
+    /// in the charts, so a real change calls ``sessionSourcesChanged`` to have
+    /// them read again.
     func setCswapEnabled(_ enabled: Bool) {
+        let changed = cswapSettings.enabled != enabled
         cswapSettings.enabled = enabled
         cswapSettings.save(to: defaults)
+        if changed { sessionSourcesChanged?() }
         refresh(force: true)
     }
 

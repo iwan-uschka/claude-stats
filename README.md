@@ -32,8 +32,8 @@ Pre-built releases (macOS app bundle, zipped) are available on the
 - Two matching 30-day blocks with dated axes — **By source** (CLI / VS Code / SDK-agents, plus an "Other" band for anything unrecognised) stacking tokens, **By model** (Sonnet / Opus / Haiku / Fable, plus "Other") stacking estimated spend — each over a table of that window's tokens and cost per band, with a total the two blocks share
 - Estimated spend computed locally from Anthropic's published per-token prices, so on a subscription it is what the usage would have cost, not what was billed
 - Hover either chart to read one day back: that block's table swaps its caption for the day's date and every number with it, so a spike gets a figure without a tooltip covering the plot — and hovering one block leaves the other alone
-- Local session-log parsing (`~/.claude/projects/*/*.jsonl`) — token counts and cost always available, no network or credentials needed
-- The app starts without waiting for the logs: the menu bar icon and the quota bars appear at once, and the two usage blocks read "Reading session logs…" until the first background scan ends. The scan skips any log file last modified before the 30-day window (less a day) and keeps what it parsed in `~/Library/Caches` (log file paths, which include project folder names, session IDs, timestamps, token counts, cost, model and source, never message text), so a later launch reads only new or changed files (the first launch after an app update or a time zone change reads them all again). Deleting that cache is always safe
+- Local session-log parsing (`~/.claude/projects/*/*.jsonl`, plus `cswap run` sessions when the cswap toggle is on) — token counts and cost always available, no network or credentials needed
+- The app starts without waiting for the logs: the menu bar icon and the quota bars appear at once, and the two usage blocks read "Reading session logs…" until the first background scan ends. The scan skips any log file last modified before the 30-day window (less a day) and keeps what it parsed in `~/Library/Caches` (log file paths, which include project folder names and, for `cswap run` sessions, the account's email address, session IDs, timestamps, token counts, cost, model and source, never message text), so a later launch reads only new or changed files (the first launch after an app update or a time zone change reads them all again). Deleting that cache is always safe
 - Live 5-hour/7-day quota percentage straight from Claude Code's own cached reading — no setup, no hook to install; the `statusLine` hook is optional and just makes it fresher — see [Quota source](#quota-source)
 - Account-aware: the quota section is titled with the Anthropic account Claude Code is logged in as (its login email, or the account's name/ID when no email is on file). Without cswap only that account's readings are shown, so swapping the global login no longer mixes two accounts' numbers. With cswap, every account it manages gets its own block (see [Quota source](#quota-source))
 - Claude Code's own rate-limit promo notices, shown below the quota bars they apply to, with any link in them clickable
@@ -76,6 +76,17 @@ so the app's poll can do that too. The app looks for `cswap` in `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin` and uses it when found. **Settings →
 Quota source** has a toggle to turn it off and a field for a different path.
 Usage credits still come from Claude Code's cached reading.
+
+The same toggle makes the usage charts and the estimated cost count sessions
+started with `cswap run <account>`. Those sessions keep their logs in
+`~/.claude-swap-backup/sessions/<slot>-<email>/projects/` and not in
+`~/.claude`. The app reads only that `projects` folder of each session
+directory, never the credentials or state files next to it, and it skips a
+`projects` that is a symbolic link, as `--share-history` creates. The charts
+stay machine-wide, with no split by account. Removing an account in cswap
+deletes its session directory, so that account's history leaves the charts
+too, because the app keeps only its parsed-result cache, which drops
+entries for files that no longer exist, and no copy of the logs themselves.
 
 When cswap is installed and answers, it is the primary source. Otherwise the
 statusline hook is primary and wins whenever it has a fresh reading, and Claude

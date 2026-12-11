@@ -95,6 +95,32 @@ final class LocalHistoryScannerTests: XCTestCase {
         XCTAssertEqual(log.events, ["watch", "rebuild"])
     }
 
+    // breaks-if: rescan() queues a batch that names paths, so a setting that changes the directories read gets a scoped rebuild that cannot see them
+    func testRescanQueuesAFullScanAfterLaunch() {
+        let log = Log()
+        let first = expectation(description: "first scan published")
+        let second = expectation(description: "rescan published")
+        var seen = 0
+        let scanner = LocalHistoryScanner<Int>(
+            queue: DispatchQueue(label: "test.rescan"),
+            startWatching: { log.handler = $0 },
+            rebuild: { batch in log.record("rebuild", batch: batch); return 0 },
+            deliver: { $0() },
+            publish: { _ in
+                seen += 1
+                (seen == 1 ? first : second).fulfill()
+            }
+        )
+        scanner.launch()
+        wait(for: [first], timeout: 5)
+
+        scanner.rescan()
+        wait(for: [second], timeout: 5)
+
+        XCTAssertEqual(log.rebuildBatches.count, 2)
+        XCTAssertEqual(log.rebuildBatches.last??.requiresFullRescan, true)
+    }
+
     func testScanOutputIsPublished() {
         let log = Log()
         let published = expectation(description: "published")

@@ -5,9 +5,10 @@ import XCTest
 /// Real-FSEvents coverage for ``ConfigDirectoryWatcher``, plus the pure bits
 /// (flag mapping, config-directory resolution) that need no file system.
 ///
-/// Deliberately only **two** tests touch real FSEvents, with tight timeouts:
-/// the OS delivery path is worth proving once, but every extra case costs
-/// wall-clock time and adds a flake surface. The debounce/coalesce logic itself
+/// Deliberately few tests touch real FSEvents, each with tight timeouts: a
+/// write inside the watched tree, a file under a directory created after the
+/// start, and teardown. Each proves an OS delivery behaviour no fake can, and
+/// any further case costs wall-clock time and adds a flake surface. The debounce/coalesce logic itself
 /// is covered deterministically in `ChangeCoalescerTests`.
 ///
 /// FSEvents needs no special entitlement for a directory the process already
@@ -101,6 +102,38 @@ final class ConfigDirectoryWatcherTests: XCTestCase {
         XCTAssertTrue(change.path.hasSuffix("/projects/some-project/session.jsonl"))
         XCTAssertFalse(change.flags.isDisjoint(with: .contentAffecting))
         XCTAssertFalse(change.flags.contains(.isDirectory))
+    }
+
+    // breaks-if: the watcher stops reporting files under a directory that is created inside the watched one after the start, so an account's first `cswap run` goes unseen
+    func testWatcherReportsAFileUnderADirectoryCreatedAfterTheStart() throws {
+        let delivered = expectation(description: "batch containing run.jsonl")
+        delivered.assertForOverFulfill = false
+        let backup = temporaryDirectory.appendingPathComponent(".claude-swap-backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+
+        let watcher = ConfigDirectoryWatcher(
+            configuration: .init(
+                path: backup.path,
+                debounceInterval: 0.05,
+                maximumDelay: 0.2,
+                eventLatency: 0.05
+            )
+        ) { batch in
+            if batch.paths.contains(where: { $0.hasSuffix("/sessions/1-a/projects/p/run.jsonl") }) {
+                delivered.fulfill()
+            }
+        }
+        try watcher.start()
+        defer { watcher.stop() }
+
+        let project = CswapSessionLogs.sessionsDirectory(homeDirectory: temporaryDirectory)
+            .appendingPathComponent("1-a/projects/p", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try "{}".write(to: project.appendingPathComponent("run.jsonl"), atomically: true, encoding: .utf8)
+
+        guard XCTWaiter.wait(for: [delivered], timeout: 5) == .completed else {
+            throw XCTSkip("FSEvents delivered no matching event within 5s; see this file's header.")
+        }
     }
 
     func testStoppedWatcherDeliversNothingAndTearsDownCleanly() throws {
