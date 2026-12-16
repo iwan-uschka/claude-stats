@@ -26,6 +26,36 @@ settled unless the user reopens it; don't re-derive or re-litigate.
   healthy steady state is one `StatPass` at launch, running in the background,
   and one `ScopedScan` per coalesced write.
 
+### Measuring CPU
+
+- The app's CPU follows whatever a running Claude Code session writes to its
+  JSONL at that moment, so two readings from different time windows say
+  nothing about a change. Compare two builds in one window instead:
+  1. Build the "before" commit in a `git worktree add /tmp/<dir> <commit>`, so
+     both binaries exist at once.
+  2. Generate a synthetic corpus with the same file count as the real one
+     (for example 135 directories of 100 files with 8 JSONL lines each) and
+     point both builds at it with `CLAUDE_CONFIG_DIR`.
+  3. Launch both and wait until each finishes its startup parse. Then append
+     one assistant line every 2 s to one file while one
+     `top -l 61 -s 1 -pid <A> -pid <B> -stats pid,cpu,time` samples both
+     processes. Compare the cumulative CPU time each one gained.
+- Quote release builds only. `-Onone` slows the app's own Swift code but not
+  the Foundation code it calls, which ships optimised, so a debug ratio can
+  overstate or understate a change.
+- Rebuild cost scales with the corpus file count, so record that count next to
+  any number. Take about 40 samples (`top -l 41 -s 1 -pid <pid>`); a 15 s
+  window is too short to show the burst cadence. Treat a `ps %cpu` spike as
+  noise unless `top` shows it too, because `ps` reports a decayed average.
+- `sample <pid> 90 -f <out.txt>` attributes the CPU, but only on
+  `.build/debug/ClaudeStats`. SwiftPM signs debug builds with the
+  `get-task-allow` entitlement; release builds and the installed app lack it,
+  and `sample` reports that it "cannot examine process".
+- `swift test -c release` does not build the package: `ClaudeStatsTests` uses
+  `AppModel`'s `preview*` helpers, which sit under `#if DEBUG`. Release-only
+  performance tests therefore skip, and a fix gets timed with a standalone
+  `swiftc -O` script instead.
+
 ## Data layer
 
 Two independent tiers, deliberately decoupled:
