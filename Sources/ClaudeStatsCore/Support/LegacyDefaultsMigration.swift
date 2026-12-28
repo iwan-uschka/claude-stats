@@ -1,7 +1,8 @@
 import Foundation
 
-/// Copies the preferences stored under the app's previous bundle identifier
-/// into its current defaults domain, once.
+/// Handles what the app left under its previous bundle identifier: copies the
+/// preferences into its current defaults domain, once, and deletes the old
+/// session cache.
 ///
 /// The old domain is read through `UserDefaults`, never by opening its plist
 /// file. The app is not sandboxed, so this needs no Full Disk Access.
@@ -43,6 +44,24 @@ public enum LegacyDefaultsMigration {
         }
         // Last, so a launch that stops halfway copies the rest next time.
         defaults.set(true, forKey: completedDefaultsKey)
+    }
+
+    /// Deletes the session cache stored under the old identifier. The app never
+    /// reads it again, and it holds project folder names and account emails.
+    /// Only that one file goes. A missing file or a failed delete is ignored,
+    /// and the next launch tries again.
+    ///
+    /// - Parameters:
+    ///   - bundleIdentifier: the running bundle's identifier. Anything but the
+    ///     packaged app's deletes nothing.
+    ///   - cacheURL: the old cache file, or `nil` without a caches directory.
+    public static func removeLegacySessionCache(
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        cacheURL: URL? = SessionCorpusCache.defaultURL(bundleIdentifier: legacyBundleIdentifier),
+        fileManager: FileManager = .default
+    ) {
+        guard bundleIdentifier == Self.bundleIdentifier, let cacheURL else { return }
+        try? fileManager.removeItem(at: cacheURL)
     }
 
     /// The name `key` gets in the new domain, or `nil` when it is not copied.

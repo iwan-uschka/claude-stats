@@ -1404,6 +1404,18 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(makeModel(defaults: defaults).defaultDisplayRange, .last30Days)
     }
 
+    // breaks-if: AppModel reads either setting under a name other than the one the migration writes.
+    func testStoredSettingsAreReadUnderTheMigratedKeys() throws {
+        let defaults = try makeDefaults()
+        defaults.set(300.0, forKey: "com.creativytool.claude-stats.quotaPollInterval")
+        defaults.set("latestDay", forKey: "com.creativytool.claude-stats.defaultDisplayRange")
+
+        let model = makeModel(defaults: defaults)
+
+        XCTAssertEqual(model.quotaPollInterval, 300)
+        XCTAssertEqual(model.defaultDisplayRange, .latestDay)
+    }
+
     func testEveryRangeIsOfferedAndNamesTheWindowItShows() {
         // The picker lists both, and the thirty is spelled from the window the
         // charts actually draw rather than typed into the label.

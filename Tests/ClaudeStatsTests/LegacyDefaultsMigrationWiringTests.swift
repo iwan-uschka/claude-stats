@@ -22,6 +22,15 @@ final class LegacyDefaultsMigrationWiringTests: XCTestCase {
         XCTAssertLessThan(migration.lowerBound, delegate.lowerBound)
     }
 
+    // breaks-if: `main()` stops deleting the old session cache.
+    func testMainDeletesTheOldSessionCache() throws {
+        let source = try String(
+            contentsOf: Self.rootURL.appendingPathComponent("Sources/ClaudeStats/ClaudeStatsApp.swift"),
+            encoding: .utf8)
+
+        XCTAssertTrue(source.contains("\n        LegacyDefaultsMigration.removeLegacySessionCache()\n"))
+    }
+
     // breaks-if: make_app.sh and the migration name different bundle identifiers, so the packaged app never migrates.
     func testThePackagedAppHasTheIdentifierTheMigrationExpects() throws {
         let script = try String(

@@ -16,6 +16,7 @@ enum ClaudeStatsApp {
         setvbuf(stdout, nil, _IONBF, 0)
         // First, so AppKit, the settings and Sparkle all read the copied values.
         LegacyDefaultsMigration.run()
+        LegacyDefaultsMigration.removeLegacySessionCache()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         Self.delegate = delegate

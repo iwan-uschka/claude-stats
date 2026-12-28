@@ -1566,14 +1566,6 @@ button) and read back on the next launch from `UserDefaults` under a
 `com.creativytool.claude-stats.` key. `AppModel` takes the defaults object as an init parameter, so a test exercises persistence in its own
 suite rather than in whatever domain the process happens to have.
 
-Up to 0.9.20 the bundle ID was `de.bitgrip.claude-stats`.
-`LegacyDefaultsMigration` runs first in `main()` and copies that domain's own
-keys (under the new prefix) and Sparkle's `SU*` keys into the new one, once.
-It keeps values the new domain already has, leaves the old domain in place, and
-does nothing in a `swift run` binary. It reads through `UserDefaults`, not the
-plist file, so it needs no Full Disk Access. The identifier it checks for must
-equal the one in `make_app.sh`.
-
 - **Default range, in the Display pane** (`AppModel.defaultDisplayRange`, a
   `DefaultDisplayRange`): whether the two usage tables rest on `Last 30 days`
   (the window summed, which is how the popover has always opened) or on
@@ -1591,6 +1583,17 @@ equal the one in `make_app.sh`.
   - An unrecognised stored value (an absent key, or one written by a version
     that spelled the cases differently) falls back to `Last 30 days` rather
     than leaving the popover with no setting at all.
+
+Up to 0.9.20 the bundle ID was `de.bitgrip.claude-stats`.
+`LegacyDefaultsMigration` runs first in `main()` and copies that domain's own
+keys (under the new prefix) and Sparkle's `SU*` keys into the new one, once.
+It keeps values the new domain already has, leaves the old domain in place, and
+does nothing in a `swift run` binary. It reads through `UserDefaults`, not the
+plist file, so it needs no Full Disk Access. The identifier it checks for must
+equal the one in `make_app.sh`.
+The packaged app also deletes
+`~/Library/Caches/de.bitgrip.claude-stats/session-index.plist` at launch, only
+that file, and ignores a failure.
 
 ## Tech / release
 

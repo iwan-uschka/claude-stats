@@ -157,6 +157,83 @@ final class LegacyDefaultsMigrationTests: XCTestCase {
         }
     }
 
+    /// A throwaway folder standing in for the old bundle identifier's caches
+    /// folder. The real one is never touched.
+    private func makeCacheFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    private func removeCache(
+        at url: URL?,
+        bundleIdentifier: String? = LegacyDefaultsMigration.bundleIdentifier,
+        fileManager: FileManager = .default
+    ) {
+        LegacyDefaultsMigration.removeLegacySessionCache(
+            bundleIdentifier: bundleIdentifier, cacheURL: url, fileManager: fileManager)
+    }
+
+    // breaks-if: the old cache is not deleted, or its whole folder is deleted with it.
+    func testDeletesOnlyTheOldSessionCacheFile() throws {
+        let folder = try makeCacheFolder()
+        let cache = folder.appendingPathComponent("session-index.plist")
+        let other = folder.appendingPathComponent("other.db")
+        try Data("old".utf8).write(to: cache)
+        try Data("keep".utf8).write(to: other)
+
+        removeCache(at: cache)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+    }
+
+    // breaks-if: a missing file or missing caches directory traps instead of being ignored.
+    func testAMissingOldCacheIsIgnored() throws {
+        let cache = try makeCacheFolder().appendingPathComponent("session-index.plist")
+
+        removeCache(at: cache)
+        removeCache(at: cache)
+        removeCache(at: nil)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+    }
+
+    private final class RefusingFileManager: FileManager {
+        private(set) var attempts = 0
+
+        override func removeItem(at url: URL) throws {
+            attempts += 1
+            throw CocoaError(.fileWriteNoPermission)
+        }
+    }
+
+    // breaks-if: a failed delete is force-tried, or remembered as done so no later launch retries.
+    func testAFailedDeleteIsIgnoredAndTriedAgain() throws {
+        let cache = try makeCacheFolder().appendingPathComponent("session-index.plist")
+        try Data("old".utf8).write(to: cache)
+        let refusing = RefusingFileManager()
+
+        removeCache(at: cache, fileManager: refusing)
+        removeCache(at: cache, fileManager: refusing)
+
+        XCTAssertEqual(refusing.attempts, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cache.path))
+    }
+
+    // breaks-if: the bundle identifier guard is removed, so a `swift run` binary or another host deletes the cache.
+    func testOnlyThePackagedAppDeletesTheOldCache() throws {
+        let cache = try makeCacheFolder().appendingPathComponent("session-index.plist")
+        try Data("old".utf8).write(to: cache)
+
+        for identifier in [nil, "", "com.creativytool.claude-stats.dev", "de.bitgrip.claude-stats"] {
+            removeCache(at: cache, bundleIdentifier: identifier)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: cache.path), identifier ?? "nil")
+        }
+    }
+
     // breaks-if: the migration removes or rewrites the old domain, which an older version of the app still reads.
     func testTheOldDomainIsLeftUnchanged() throws {
         let domains = try makeDomains()
