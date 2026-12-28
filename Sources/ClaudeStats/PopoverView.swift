@@ -122,13 +122,14 @@ struct PopoverView: View {
 
     /// Account blocks on the left, usage on the right, the footer beneath both.
     ///
-    /// The right column alone sets the height. The left column is laid over
-    /// it, not beside it, so it is proposed that height and scrolls when its
-    /// blocks are taller, and accounts can never make the popover taller. An
-    /// empty placeholder holds the left column's width in the row.
+    /// The taller column sets the height, so neither is ever cut off, whether
+    /// or not the session logs have loaded (the right column is short while it
+    /// reads "Reading session logs…"). The left column only scrolls once it
+    /// reaches ``PopoverMetrics/accountsColumnMaxHeight``, so a long account
+    /// list can't grow the popover past the screen.
     private func twoColumns(_ layout: AccountsLayout, yLabelWidth: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 0) {
-            Color.clear
+            accountsColumn(layout)
                 .frame(width: PopoverMetrics.columnWidth)
             Divider()
                 .padding(.horizontal, (PopoverMetrics.columnGap - 1) / 2)
@@ -136,10 +137,6 @@ struct PopoverView: View {
                 usageContent(yLabelWidth: yLabelWidth)
             }
             .frame(width: PopoverMetrics.columnWidth, alignment: .topLeading)
-        }
-        .overlay(alignment: .topLeading) {
-            accountsColumn(layout)
-                .frame(width: PopoverMetrics.columnWidth)
         }
     }
 
@@ -165,6 +162,7 @@ struct PopoverView: View {
             .frame(width: PopoverMetrics.columnWidth, alignment: .topLeading)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: PopoverMetrics.accountsColumnMaxHeight)
     }
 
     // MARK: - Header

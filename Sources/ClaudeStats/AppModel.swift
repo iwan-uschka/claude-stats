@@ -901,7 +901,7 @@ extension AppModel {
 
     /// No quota reading and no local history, with the first scan not pending:
     /// the usage blocks draw "No local usage yet". The launch state is
-    /// ``previewLoadingHistory()``.
+    /// ``previewLoadingHistory(accounts:)``.
     static func previewEmpty() -> AppModel {
         AppModel(
             quotaProvider: MockQuotaProvider(),
@@ -911,13 +911,15 @@ extension AppModel {
     }
 
     /// Launch state while the first scan of the session logs is still running.
-    static func previewLoadingHistory() -> AppModel {
-        AppModel(
-            quotaProvider: MockQuotaProvider(),
+    static func previewLoadingHistory(accounts: CswapAccountsReading = .unavailable) -> AppModel {
+        let model = AppModel(
+            quotaProvider: MockQuotaProvider(accounts: accounts),
             usageStore: LocalLogUsageStore(events: []),
             promoNoticeProvider: MockPromoNoticeProvider(notices: []),
             loadingLocalHistory: true
         )
+        model.cswapAccounts = accounts
+        return model
     }
 
     /// The promo banner with a live snapshot behind it.

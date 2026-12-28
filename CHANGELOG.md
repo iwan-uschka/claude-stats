@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- With several accounts, the popover is as tall as its taller column, so the account list is no longer cut off while the session logs load.
+
 ## [0.9.21] - 2026-12-28
 
 ### Changed
