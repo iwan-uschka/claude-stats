@@ -3,6 +3,21 @@
   <channel>
     <title>Claude Stats</title>
     <item>
+      <title>Version 0.9.21</title>
+      <pubDate>Mon, 28 Dec 2026 21:01:22 +0100</pubDate>
+      <sparkle:version>0.9.21</sparkle:version>
+      <sparkle:shortVersionString>0.9.21</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Changed</h3>
+<ul>
+<li>The app has a new bundle ID, <code>com.creativytool.claude-stats</code>, and keeps your settings, but "Launch at login" may need to be switched on again.</li>
+<li>The session cache stored under the old bundle ID is deleted.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/iwan-uschka/claude-stats/releases/download/v0.9.21/ClaudeStats-v0.9.21.zip" length="2149878" type="application/octet-stream" sparkle:edSignature="NhxUH/nu0TT4X5QoxRHguu+ZMNCB87acskTRp6PtbKvK8tJkfklA90ufU3ALjdFcMc1AsiW8Py1Dv//sWYxNDQ=="/>
+    </item>
+    <item>
       <title>Version 0.9.20</title>
       <pubDate>Fri, 11 Dec 2026 12:19:18 +0100</pubDate>
       <sparkle:version>0.9.20</sparkle:version>
