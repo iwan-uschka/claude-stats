@@ -1540,9 +1540,11 @@ Layout (`PopoverView`, `PopoverMetrics`):
   sample-data line. The footer spans both. With fewer than two full blocks the
   popover is the usual single column at `popoverWidth`, and dimmed lines sit
   under the bars.
-- The left column never sets the popover's height. It scrolls when it is taller
-  than the right one. The height comes from the right column alone, which is
-  why the left `ScrollView` sits in an `.overlay` of a width placeholder.
+- The popover is as tall as the taller of its two columns, loaded or not. The
+  right column is short while it reads "Reading session logs…", so the left
+  column has to be able to set the height, or its blocks get cut off. The left
+  column scrolls only once it passes `PopoverMetrics.accountsColumnMaxHeight`
+  (600 pt), so a long account list can't grow the popover past the screen.
 - A block is titled by the account's alias, else its email. The default is
   marked with a "default" tag in two-column mode. Clicking a block does
   nothing. Credits in non-default blocks come from `usage.spend` in major

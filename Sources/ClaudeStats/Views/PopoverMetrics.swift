@@ -17,6 +17,11 @@ enum PopoverMetrics {
     /// The popover's width with the account blocks in their own left column.
     static let twoColumnPopoverWidth: CGFloat = 2 * contentPadding + 2 * columnWidth + columnGap
 
+    /// The tallest the left (accounts) column grows before it scrolls. Below
+    /// it the column is as tall as its blocks, so the popover is as tall as the
+    /// taller of its two columns.
+    static let accountsColumnMaxHeight: CGFloat = 600
+
     /// The popover's width for `layout`. Changes while the popover is open
     /// when an account appears or goes, so ``StatusItemController`` re-fits it.
     static func width(for layout: AccountsLayout) -> CGFloat {

@@ -911,13 +911,15 @@ extension AppModel {
     }
 
     /// Launch state while the first scan of the session logs is still running.
-    static func previewLoadingHistory() -> AppModel {
-        AppModel(
-            quotaProvider: MockQuotaProvider(),
+    static func previewLoadingHistory(accounts: CswapAccountsReading = .unavailable) -> AppModel {
+        let model = AppModel(
+            quotaProvider: MockQuotaProvider(accounts: accounts),
             usageStore: LocalLogUsageStore(events: []),
             promoNoticeProvider: MockPromoNoticeProvider(notices: []),
             loadingLocalHistory: true
         )
+        model.cswapAccounts = accounts
+        return model
     }
 
     /// The promo banner with a live snapshot behind it.

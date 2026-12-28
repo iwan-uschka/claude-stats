@@ -211,14 +211,47 @@ final class AppModelAccountsTests: XCTestCase {
         XCTAssertEqual(size.width, PopoverMetrics.twoColumnPopoverWidth, accuracy: 0.5)
     }
 
-    // breaks-if: the left column's height feeds the popover's, so a long list
-    // of accounts grows the popover instead of scrolling inside it.
-    func testManyAccountsScrollInsteadOfGrowingThePopover() {
-        let few = fittingSize(of: .previewShowcase(now: now))
-        let entries = (1...12).map { entry($0, name: "acct\($0)", isDefault: $0 == 1) }
-        let many = fittingSize(of: .preview(accounts: CswapAccountsReading(entries: entries)))
+    private func accounts(_ count: Int) -> CswapAccountsReading {
+        CswapAccountsReading(entries: (1...count).map { entry($0, name: "acct\($0)", isDefault: $0 == 1) })
+    }
 
-        XCTAssertEqual(many.height, few.height, accuracy: 1)
+    // breaks-if: the left column's height stops feeding the popover's, so the
+    // account blocks are cut off while the right column reads "Reading session
+    // logs…" and is short.
+    func testTheLeftColumnSetsTheHeightWhileTheSessionLogsLoad() {
+        let two = fittingSize(of: .previewLoadingHistory(accounts: accounts(2)))
+        let four = fittingSize(of: .previewLoadingHistory(accounts: accounts(4)))
+
+        XCTAssertGreaterThan(four.height, two.height + 100)
+    }
+
+    // breaks-if: the right column stops feeding the popover's height, so it is
+    // cut off to the height of a short left column.
+    func testTheRightColumnSetsTheHeightWhenItIsTaller() {
+        let loading = fittingSize(of: .previewLoadingHistory(accounts: accounts(2)))
+        let loaded = fittingSize(of: .preview(accounts: accounts(2)))
+
+        XCTAssertGreaterThan(loaded.height, loading.height + 100)
+    }
+
+    // breaks-if: the popover is sized by the right column alone again, so
+    // loading and loaded popovers with a taller left column differ in height.
+    func testALongerAccountsListSetsTheHeightWhetherOrNotTheLogsHaveLoaded() {
+        let loading = fittingSize(of: .previewLoadingHistory(accounts: accounts(6)))
+        let loaded = fittingSize(of: .preview(accounts: accounts(6)))
+
+        XCTAssertGreaterThanOrEqual(loaded.height, loading.height)
+        XCTAssertGreaterThan(loading.height, fittingSize(of: .previewLoadingHistory(accounts: accounts(2))).height)
+    }
+
+    // breaks-if: the cap on the left column is removed, so a long list of
+    // accounts grows the popover past the screen instead of scrolling.
+    func testManyAccountsScrollOnceTheColumnReachesItsCap() {
+        let many = fittingSize(of: .previewLoadingHistory(accounts: accounts(40)))
+        let manyMore = fittingSize(of: .previewLoadingHistory(accounts: accounts(80)))
+
+        XCTAssertEqual(many.height, manyMore.height, accuracy: 1)
+        XCTAssertLessThan(many.height, PopoverMetrics.accountsColumnMaxHeight + 200)
     }
 
     /// The width follows `cswapAccounts` while the popover is open: it is the
