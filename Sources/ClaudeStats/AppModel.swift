@@ -901,7 +901,7 @@ extension AppModel {
 
     /// No quota reading and no local history, with the first scan not pending:
     /// the usage blocks draw "No local usage yet". The launch state is
-    /// ``previewLoadingHistory()``.
+    /// ``previewLoadingHistory(accounts:)``.
     static func previewEmpty() -> AppModel {
         AppModel(
             quotaProvider: MockQuotaProvider(),

@@ -234,14 +234,15 @@ final class AppModelAccountsTests: XCTestCase {
         XCTAssertGreaterThan(loaded.height, loading.height + 100)
     }
 
-    // breaks-if: the popover is sized by the right column alone again, so
-    // loading and loaded popovers with a taller left column differ in height.
-    func testALongerAccountsListSetsTheHeightWhetherOrNotTheLogsHaveLoaded() {
-        let loading = fittingSize(of: .previewLoadingHistory(accounts: accounts(6)))
-        let loaded = fittingSize(of: .preview(accounts: accounts(6)))
+    // breaks-if: the popover is sized by the right column alone again, so a taller
+    // left column is cut off while the session logs load.
+    func testALongerAccountsListGrowsTheLoadingPopoverAndNeverShrinksTheLoadedOne() {
+        let loading2 = fittingSize(of: .previewLoadingHistory(accounts: accounts(2)))
+        let loading6 = fittingSize(of: .previewLoadingHistory(accounts: accounts(6)))
+        let loaded6 = fittingSize(of: .preview(accounts: accounts(6)))
 
-        XCTAssertGreaterThanOrEqual(loaded.height, loading.height)
-        XCTAssertGreaterThan(loading.height, fittingSize(of: .previewLoadingHistory(accounts: accounts(2))).height)
+        XCTAssertGreaterThan(loading6.height, loading2.height)
+        XCTAssertGreaterThanOrEqual(loaded6.height, loading6.height)
     }
 
     // breaks-if: the cap on the left column is removed, so a long list of
