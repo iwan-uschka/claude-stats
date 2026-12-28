@@ -3,6 +3,20 @@
   <channel>
     <title>Claude Stats</title>
     <item>
+      <title>Version 0.9.22</title>
+      <pubDate>Mon, 28 Dec 2026 22:38:09 +0100</pubDate>
+      <sparkle:version>0.9.22</sparkle:version>
+      <sparkle:shortVersionString>0.9.22</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Fixed</h3>
+<ul>
+<li>With several accounts, the popover is as tall as its taller column, so the account list is no longer cut off while the session logs load.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/iwan-uschka/claude-stats/releases/download/v0.9.22/ClaudeStats-v0.9.22.zip" length="2147210" type="application/octet-stream" sparkle:edSignature="Z8KUSNa2TgthMGfMhoPPRlTXAPRc5l+S+eAFg57XMxVZpK2oVaSpnTzowBWaqeL7R/upBfl4JGwMGm7VcTJcBA=="/>
+    </item>
+    <item>
       <title>Version 0.9.21</title>
       <pubDate>Mon, 28 Dec 2026 21:01:22 +0100</pubDate>
       <sparkle:version>0.9.21</sparkle:version>
