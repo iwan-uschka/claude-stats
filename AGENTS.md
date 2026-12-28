@@ -1593,7 +1593,8 @@ plist file, so it needs no Full Disk Access. The identifier it checks for must
 equal the one in `make_app.sh`.
 The packaged app also deletes
 `~/Library/Caches/de.bitgrip.claude-stats/session-index.plist` at launch, only
-that file, and ignores a failure.
+that file, and ignores a failure. The cache an older `swift run` binary left in
+`~/Library/Caches/de.bitgrip.claude-stats.dev` is not deleted. Remove it by hand.
 
 ## Tech / release
 

@@ -28,7 +28,11 @@ final class LegacyDefaultsMigrationWiringTests: XCTestCase {
             contentsOf: Self.rootURL.appendingPathComponent("Sources/ClaudeStats/ClaudeStatsApp.swift"),
             encoding: .utf8)
 
-        XCTAssertTrue(source.contains("\n        LegacyDefaultsMigration.removeLegacySessionCache()\n"))
+        let main = try XCTUnwrap(source.range(of: "static func main() {"))
+        let end = try XCTUnwrap(source.range(of: "\n    }\n", range: main.upperBound..<source.endIndex))
+
+        XCTAssertTrue(source[main.upperBound..<end.lowerBound]
+            .contains("\n        LegacyDefaultsMigration.removeLegacySessionCache()"))
     }
 
     // breaks-if: make_app.sh and the migration name different bundle identifiers, so the packaged app never migrates.

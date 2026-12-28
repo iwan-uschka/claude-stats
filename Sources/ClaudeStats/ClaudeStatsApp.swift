@@ -14,7 +14,8 @@ enum ClaudeStatsApp {
         // redirected to a file — a killed (not `terminate()`d) process never
         // runs libc's normal flush-on-exit, and buffered output is lost.
         setvbuf(stdout, nil, _IONBF, 0)
-        // First, so AppKit, the settings and Sparkle all read the copied values.
+        // Before anything reads the settings and before Sparkle starts, so both
+        // see the copied values.
         LegacyDefaultsMigration.run()
         LegacyDefaultsMigration.removeLegacySessionCache()
         let app = NSApplication.shared

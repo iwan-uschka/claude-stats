@@ -157,6 +157,28 @@ final class LegacyDefaultsMigrationTests: XCTestCase {
         }
     }
 
+    private final class RecordingDefaults: UserDefaults, @unchecked Sendable {
+        private(set) var readDomains: [String] = []
+
+        override func persistentDomain(forName domainName: String) -> [String: Any]? {
+            readDomains.append(domainName)
+            return nil
+        }
+    }
+
+    // breaks-if: the default `legacyDomain` is not the old identifier, so the packaged app copies nothing.
+    func testTheDefaultSourceIsTheOldIdentifiersDomain() throws {
+        let suite = "com.creativytool.claude-stats.tests.migration.defaultSource"
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let recording = try XCTUnwrap(RecordingDefaults(suiteName: suite))
+
+        LegacyDefaultsMigration.run(
+            bundleIdentifier: LegacyDefaultsMigration.bundleIdentifier, defaults: recording)
+
+        XCTAssertEqual(recording.readDomains, ["de.bitgrip.claude-stats"])
+    }
+
     /// A throwaway folder standing in for the old bundle identifier's caches
     /// folder. The real one is never touched.
     private func makeCacheFolder() throws -> URL {
@@ -232,6 +254,24 @@ final class LegacyDefaultsMigrationTests: XCTestCase {
             removeCache(at: cache, bundleIdentifier: identifier)
             XCTAssertTrue(FileManager.default.fileExists(atPath: cache.path), identifier ?? "nil")
         }
+    }
+
+    private final class RecordingFileManager: FileManager {
+        private(set) var removed: [URL] = []
+
+        override func removeItem(at url: URL) throws { removed.append(url) }
+    }
+
+    // breaks-if: the default `cacheURL` no longer points at the old identifier's session cache.
+    func testTheDefaultTargetIsTheOldIdentifiersCache() throws {
+        let recording = RecordingFileManager()
+
+        LegacyDefaultsMigration.removeLegacySessionCache(
+            bundleIdentifier: LegacyDefaultsMigration.bundleIdentifier, fileManager: recording)
+
+        let expected = try XCTUnwrap(
+            SessionCorpusCache.defaultURL(bundleIdentifier: "de.bitgrip.claude-stats"))
+        XCTAssertEqual(recording.removed, [expected])
     }
 
     // breaks-if: the migration removes or rewrites the old domain, which an older version of the app still reads.
