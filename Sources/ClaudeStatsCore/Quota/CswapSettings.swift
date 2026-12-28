@@ -84,8 +84,8 @@ public struct CswapSettings: Sendable, Equatable {
 
     // MARK: - Persistence
 
-    static let enabledDefaultsKey = "de.bitgrip.claude-stats.cswapEnabled"
-    static let customPathDefaultsKey = "de.bitgrip.claude-stats.cswapPath"
+    static let enabledDefaultsKey = "com.creativytool.claude-stats.cswapEnabled"
+    static let customPathDefaultsKey = "com.creativytool.claude-stats.cswapPath"
 
     /// Reads the stored settings. An absent `enabled` key means on: the
     /// source is opt-out, used whenever the binary is found.

@@ -105,7 +105,7 @@ cat > ClaudeStats.app/Contents/Info.plist << EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleExecutable</key><string>ClaudeStats</string>
-  <key>CFBundleIdentifier</key><string>de.bitgrip.claude-stats</string>
+  <key>CFBundleIdentifier</key><string>com.creativytool.claude-stats</string>
   <key>CFBundleName</key><string>ClaudeStats</string>
   <key>CFBundleDisplayName</key><string>ClaudeStats</string>
   <key>CFBundlePackageType</key><string>APPL</string>

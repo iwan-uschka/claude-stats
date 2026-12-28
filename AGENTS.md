@@ -21,7 +21,7 @@ settled unless the user reopens it; don't re-derive or re-litigate.
 - `xcrun xctrace record --template 'os_signpost' --launch ClaudeStats.app`
   triages rebuild performance. `SessionCorpusIndex` emits `StatPass`, `ScopedScan`,
   `Reparse`, `Fold` and `SnapshotAssembly` intervals under subsystem
-  `de.bitgrip.claude-stats`, category `RebuildPerf`. `StatPass` (full corpus)
+  `com.creativytool.claude-stats`, category `RebuildPerf`. `StatPass` (full corpus)
   and `ScopedScan` (just the watcher batch's paths) are alternatives. A
   healthy steady state is one `StatPass` at launch, running in the background,
   and one `ScopedScan` per coalesced write.
@@ -617,7 +617,7 @@ Two independent tiers, deliberately decoupled:
      7 s. Raising `chartWindowDays` widens the cutoff with it.
    - **Parsed files are cached on disk.** `SessionCorpusCache` writes one
      binary property list, `~/Library/Caches/<bundle id>/session-index.plist`
-     (`de.bitgrip.claude-stats.dev` for a `swift run` binary, which has no
+     (`com.creativytool.claude-stats.dev` for a `swift run` binary, which has no
      bundle id, so it never discards the installed app's cache), holding what the index keeps per file: path, size and modification date,
      the retained events, the folded daily cells, a few skipped-line locations,
      and the reply keys. Never message text. The first full scan starts from
@@ -1563,8 +1563,16 @@ Panes: General (launch at login), Display, Refresh (poll interval), Quota source
 (the two Sparkle switches and the "Check for Updates…" button).
 Every preference is written through the moment it changes (there is no Apply
 button) and read back on the next launch from `UserDefaults` under a
-`de.bitgrip.claude-stats.` key. `AppModel` takes the defaults object as an init parameter, so a test exercises persistence in its own
+`com.creativytool.claude-stats.` key. `AppModel` takes the defaults object as an init parameter, so a test exercises persistence in its own
 suite rather than in whatever domain the process happens to have.
+
+Up to 0.9.20 the bundle ID was `de.bitgrip.claude-stats`.
+`LegacyDefaultsMigration` runs first in `main()` and copies that domain's own
+keys (under the new prefix) and Sparkle's `SU*` keys into the new one, once.
+It keeps values the new domain already has, leaves the old domain in place, and
+does nothing in a `swift run` binary. It reads through `UserDefaults`, not the
+plist file, so it needs no Full Disk Access. The identifier it checks for must
+equal the one in `make_app.sh`.
 
 - **Default range, in the Display pane** (`AppModel.defaultDisplayRange`, a
   `DefaultDisplayRange`): whether the two usage tables rest on `Last 30 days`

@@ -33,7 +33,7 @@ final class WindowBarViewTests: XCTestCase {
 
     @MainActor
     func testTheScopedWeeklyRowKeepsItsExplanationUnderTheResetTime() throws {
-        let suite = "de.bitgrip.claude-stats.tests.windowbar"
+        let suite = "com.creativytool.claude-stats.tests.windowbar"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let model = AppModel(

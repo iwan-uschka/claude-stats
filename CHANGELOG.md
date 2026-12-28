@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- The app has a new bundle ID, `com.creativytool.claude-stats`, and keeps your settings, but "Launch at login" may need to be switched on again.
+
 ## [0.9.20] - 2026-12-11
 
 ### Added
