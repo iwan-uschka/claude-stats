@@ -203,14 +203,14 @@ final class AppModel: ObservableObject {
 
     /// Selectable cadences shown in the Settings poll-interval picker.
     static let pollIntervalOptions: [TimeInterval] = [30, 60, 120, 300]
-    private static let pollIntervalDefaultsKey = "de.bitgrip.claude-stats.quotaPollInterval"
+    private static let pollIntervalDefaultsKey = "com.creativytool.claude-stats.quotaPollInterval"
 
     /// Which window the popover's tables show at rest — see
     /// ``DefaultDisplayRange``. Persisted like the poll interval, and read on
     /// every render rather than baked into the tables, so changing it in
     /// Settings takes effect on the open popover.
     @Published private(set) var defaultDisplayRange: DefaultDisplayRange
-    private static let defaultDisplayRangeDefaultsKey = "de.bitgrip.claude-stats.defaultDisplayRange"
+    private static let defaultDisplayRangeDefaultsKey = "com.creativytool.claude-stats.defaultDisplayRange"
 
     /// Whether to use the optional `cswap` quota source, and where its binary
     /// is (see ``CswapSettings``). Stored in the same ``defaults`` domain the

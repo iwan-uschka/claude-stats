@@ -129,7 +129,7 @@ public final class SessionCorpusIndex {
     /// - `SnapshotAssembly` — one per rebuild, over the event concatenation
     ///   and historical-fold merge that builds the returned store.
     private static let signposter = OSSignposter(
-        subsystem: "de.bitgrip.claude-stats",
+        subsystem: "com.creativytool.claude-stats",
         category: "RebuildPerf"
     )
 
@@ -138,7 +138,7 @@ public final class SessionCorpusIndex {
     /// waiting for this.
     public static let defaultCacheWriteInterval: TimeInterval = 300
 
-    private static let logger = Logger(subsystem: "de.bitgrip.claude-stats", category: "SessionCorpusCache")
+    private static let logger = Logger(subsystem: "com.creativytool.claude-stats", category: "SessionCorpusCache")
 
     private let configDirectory: URL
     /// Further `projects` directories to read next to `<configDirectory>/projects`,
@@ -160,7 +160,7 @@ public final class SessionCorpusIndex {
     private let cacheWriteFailed: @Sendable (Error) -> Void
     /// Runs the cache writes, off whichever queue the index is confined to.
     private let cacheWriteQueue = DispatchQueue(
-        label: "de.bitgrip.claude-stats.session-cache-write",
+        label: "com.creativytool.claude-stats.session-cache-write",
         qos: .utility
     )
     /// Whether the files differ from what the last cache write (or the cache

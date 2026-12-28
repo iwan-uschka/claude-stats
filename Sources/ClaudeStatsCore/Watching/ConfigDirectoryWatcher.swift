@@ -177,7 +177,7 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
     ///   - onChange: Batch handler. Invoked on a private serial queue.
     public init(configuration: Configuration, onChange: @escaping ChangeHandler) {
         self.configuration = configuration
-        let queue = DispatchQueue(label: "de.bitgrip.claude-stats.config-watcher")
+        let queue = DispatchQueue(label: "com.creativytool.claude-stats.config-watcher")
         queue.setSpecific(key: ConfigDirectoryWatcher.queueKey, value: ())
         self.queue = queue
 

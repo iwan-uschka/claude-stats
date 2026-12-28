@@ -28,8 +28,8 @@ public struct UpdateSettings: Sendable, Equatable {
 
     // MARK: - Persistence
 
-    static let automaticallyChecksDefaultsKey = "de.bitgrip.claude-stats.updatesAutomaticallyCheck"
-    static let automaticallyDownloadsDefaultsKey = "de.bitgrip.claude-stats.updatesAutomaticallyDownload"
+    static let automaticallyChecksDefaultsKey = "com.creativytool.claude-stats.updatesAutomaticallyCheck"
+    static let automaticallyDownloadsDefaultsKey = "com.creativytool.claude-stats.updatesAutomaticallyDownload"
 
     /// Reads the stored settings. An absent key, or one holding a non-Bool
     /// value, means the default: checks on, downloads off.

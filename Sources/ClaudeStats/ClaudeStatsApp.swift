@@ -14,6 +14,10 @@ enum ClaudeStatsApp {
         // redirected to a file — a killed (not `terminate()`d) process never
         // runs libc's normal flush-on-exit, and buffered output is lost.
         setvbuf(stdout, nil, _IONBF, 0)
+        // Before anything reads the settings and before Sparkle starts, so both
+        // see the copied values.
+        LegacyDefaultsMigration.run()
+        LegacyDefaultsMigration.removeLegacySessionCache()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         Self.delegate = delegate
@@ -53,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Serial home of `corpusIndex`: every rebuild, the first scan included,
     /// happens here, so the index needs no locking.
-    private let rebuildQueue = DispatchQueue(label: "de.bitgrip.claude-stats.usage-rebuild", qos: .utility)
+    private let rebuildQueue = DispatchQueue(label: "com.creativytool.claude-stats.usage-rebuild", qos: .utility)
 
     /// Incremental parser state. `nil` when running on sample data. Created on
     /// the main thread in `init`, which reads no session file, then confined to
@@ -121,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SessionCorpusCache.defaultURL(
             // Only a bundle-less dev binary has no identifier. Keep its cache apart
             // from the installed app's.
-            bundleIdentifier: bundleIdentifier ?? "de.bitgrip.claude-stats.dev"
+            bundleIdentifier: bundleIdentifier ?? "com.creativytool.claude-stats.dev"
         ).map {
             SessionCorpusCache(url: $0, appVersion: BuildEnvironment.cacheVersion, timeZone: timeZone)
         }

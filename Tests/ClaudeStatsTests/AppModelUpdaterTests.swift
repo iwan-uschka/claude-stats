@@ -26,7 +26,7 @@ final class AppModelUpdaterTests: XCTestCase {
     }
 
     private func makeDefaults(_ name: String = #function) throws -> UserDefaults {
-        let suite = "de.bitgrip.claude-stats.tests.\(name)"
+        let suite = "com.creativytool.claude-stats.tests.\(name)"
         UserDefaults.standard.removePersistentDomain(forName: suite)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }

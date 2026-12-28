@@ -25,13 +25,13 @@ final class AppDelegateTests: XCTestCase {
     func testDevBinaryWithoutBundleIdentifierGetsItsOwnCacheFolder() throws {
         let cache = try XCTUnwrap(AppDelegate.sessionCache(timeZone: .current, bundleIdentifier: nil))
 
-        XCTAssertEqual(cache.url.deletingLastPathComponent().lastPathComponent, "de.bitgrip.claude-stats.dev")
+        XCTAssertEqual(cache.url.deletingLastPathComponent().lastPathComponent, "com.creativytool.claude-stats.dev")
     }
 
     @MainActor
     func testBundledAppUsesItsBundleIdentifierFolder() throws {
-        let cache = try XCTUnwrap(AppDelegate.sessionCache(timeZone: .current, bundleIdentifier: "de.bitgrip.claude-stats"))
+        let cache = try XCTUnwrap(AppDelegate.sessionCache(timeZone: .current, bundleIdentifier: "com.creativytool.claude-stats"))
 
-        XCTAssertEqual(cache.url.deletingLastPathComponent().lastPathComponent, "de.bitgrip.claude-stats")
+        XCTAssertEqual(cache.url.deletingLastPathComponent().lastPathComponent, "com.creativytool.claude-stats")
     }
 }

@@ -12,7 +12,7 @@ final class AppModelAccountsTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_796_907_600)
 
     private func makeModel(_ provider: any QuotaProviding, name: String = #function) throws -> AppModel {
-        let suite = "de.bitgrip.claude-stats.tests.accounts.\(name)"
+        let suite = "com.creativytool.claude-stats.tests.accounts.\(name)"
         UserDefaults.standard.removePersistentDomain(forName: suite)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }

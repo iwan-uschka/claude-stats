@@ -1355,7 +1355,7 @@ final class AppModelTests: XCTestCase {
     /// and read back without touching whatever the process's standard domain
     /// holds. Removed afterwards, so one test can't seed the next.
     private func makeDefaults(_ name: String = #function) throws -> UserDefaults {
-        let suite = "de.bitgrip.claude-stats.tests.\(name)"
+        let suite = "com.creativytool.claude-stats.tests.\(name)"
         UserDefaults.standard.removePersistentDomain(forName: suite)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -1397,11 +1397,23 @@ final class AppModelTests: XCTestCase {
 
     func testAnUnreadableStoredRangeFallsBackToTheWholeWindow() throws {
         let defaults = try makeDefaults()
-        defaults.set("lastFortnight", forKey: "de.bitgrip.claude-stats.defaultDisplayRange")
+        defaults.set("lastFortnight", forKey: "com.creativytool.claude-stats.defaultDisplayRange")
 
         // A value written by a version that spelled the cases differently must
         // not leave the popover with no setting at all.
         XCTAssertEqual(makeModel(defaults: defaults).defaultDisplayRange, .last30Days)
+    }
+
+    // breaks-if: AppModel reads either setting under a name other than the one the migration writes.
+    func testStoredSettingsAreReadUnderTheMigratedKeys() throws {
+        let defaults = try makeDefaults()
+        defaults.set(300.0, forKey: "com.creativytool.claude-stats.quotaPollInterval")
+        defaults.set("latestDay", forKey: "com.creativytool.claude-stats.defaultDisplayRange")
+
+        let model = makeModel(defaults: defaults)
+
+        XCTAssertEqual(model.quotaPollInterval, 300)
+        XCTAssertEqual(model.defaultDisplayRange, .latestDay)
     }
 
     func testEveryRangeIsOfferedAndNamesTheWindowItShows() {
